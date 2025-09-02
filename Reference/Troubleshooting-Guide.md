@@ -864,7 +864,7 @@ public async Task<SupportInformation> GenerateSupportInfoAsync()
 
 ## Related Topics
 
-- **[Error Handling](Error-Handling.md)** - Comprehensive error management strategies
-- **[Best Practices](Best-Practices.md)** - Operational excellence guidelines
-- **[System Configuration](../Configuration/System-Configuration.md)** - Proper configuration setup
-- **[Status Monitoring](../System-Management/Status-Monitoring.md)** - Real-time monitoring implementation
+- **[Error Handling](Error-Handling)** - Comprehensive error management strategies
+- **[Best Practices](Best-Practices)** - Operational excellence guidelines
+- **[System Configuration](System-Configuration)** - Proper configuration setup
+- **[Status Monitoring](Status-Monitoring)** - Real-time monitoring implementation

@@ -894,7 +894,7 @@ public async Task<Result<PrintResponse>> ProcessReceiptAsync(
 
 ## Related Topics
 
-- **[Troubleshooting Guide](Troubleshooting-Guide.md)** - Comprehensive problem resolution
-- **[Error Handling](Error-Handling.md)** - Error management strategies
-- **[System Configuration](../Configuration/System-Configuration.md)** - Proper configuration setup
-- **[Security Guidelines](../Security/Security-Guidelines.md)** - Security implementation details
+- **[Troubleshooting Guide](Troubleshooting-Guide)** - Comprehensive problem resolution
+- **[Error Handling](Error-Handling)** - Error management strategies
+- **[System Configuration](System-Configuration)** - Proper configuration setup
+- **[Security Guidelines](../Security/Security-Guidelines)** - Security implementation details

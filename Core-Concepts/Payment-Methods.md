@@ -524,7 +524,7 @@ public async Task<Result<ChangeCalculationResult>> CalculateChangeAsync(
 
 ## Related Topics
 
-- **[Currency Handling](Currency-Handling.md)** - Detailed currency configuration and management
-- **[Payment Processing](../System-Management/Payment-Processing.md)** - Transaction processing and validation
-- **[Sales Receipts](../Document-Processing/Sales-Receipts.md)** - Using payments in receipt transactions
-- **[System Configuration](../Configuration/Payment-Configuration.md)** - Payment system configuration
+- **[Currency Handling](Currency-Handling)** - Detailed currency configuration and management
+- **[Payment Processing](Payment-Processing)** - Transaction processing and validation
+- **[Sales Receipts](Sales-Receipts)** - Using payments in receipt transactions
+- **[System Configuration](Payment-Configuration)** - Payment system configuration

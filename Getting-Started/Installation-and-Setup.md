@@ -303,10 +303,10 @@ else
 
 After successful installation:
 
-1. **[Quick Start Guide](Quick-Start-Guide.md)** - Print your first receipt
-2. **[Core Architecture](Core-Architecture.md)** - Understand the library structure
-3. **[Fundamental Concepts](../Core-Concepts/Fundamental-Concepts.md)** - Learn fiscal printer concepts
-4. **[Status Monitoring](../System-Management/Status-Monitoring.md)** - Set up hardware monitoring
+1. **[Quick Start Guide](Quick-Start-Guide)** - Print your first receipt
+2. **[Core Architecture](Core-Architecture)** - Understand the library structure
+3. **[Fundamental Concepts](Fundamental-Concepts)** - Learn fiscal printer concepts
+4. **[Status Monitoring](Status-Monitoring)** - Set up hardware monitoring
 
 ## Troubleshooting
 
@@ -328,4 +328,4 @@ dotnet nuget list source
 - Check network connectivity
 - Verify printer hardware status
 
-For more troubleshooting help, see the [Troubleshooting Guide](../Reference/Troubleshooting-Guide.md).
+For more troubleshooting help, see the [Troubleshooting Guide](Troubleshooting-Guide).

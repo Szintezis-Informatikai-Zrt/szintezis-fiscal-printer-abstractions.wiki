@@ -1119,7 +1119,7 @@ public class ExchangeRateProvider : IExchangeRateProvider
 
 ## Related Topics
 
-- **[Payment Configuration](Payment-Configuration.md)** - Custom payment methods setup
-- **[Currency Handling](../Core-Concepts/Currency-Handling.md)** - Multi-currency transaction processing
-- **[Payment Processing](../System-Management/Payment-Processing.md)** - Comprehensive payment handling
-- **[System Configuration](System-Configuration.md)** - General system settings
+- **[Payment Configuration](Payment-Configuration)** - Custom payment methods setup
+- **[Currency Handling](Currency-Handling)** - Multi-currency transaction processing
+- **[Payment Processing](Payment-Processing)** - Comprehensive payment handling
+- **[System Configuration](System-Configuration)** - General system settings

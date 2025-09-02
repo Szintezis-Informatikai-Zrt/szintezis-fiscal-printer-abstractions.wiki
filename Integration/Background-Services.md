@@ -879,7 +879,7 @@ public class MauiFiscalBackgroundService : Service
 
 ## Related Topics
 
-- **[Event-Driven Architecture](Event-Driven-Architecture.md)** - Reactive patterns and event handling
-- **[Status Monitoring](../System-Management/Status-Monitoring.md)** - Real-time status tracking
-- **[Error Handling](../Reference/Error-Handling.md)** - Comprehensive error management
-- **[Best Practices](../Reference/Best-Practices.md)** - Production deployment guidelines
+- **[Event-Driven Architecture](Event-Driven-Architecture)** - Reactive patterns and event handling
+- **[Status Monitoring](Status-Monitoring)** - Real-time status tracking
+- **[Error Handling](Error-Handling)** - Comprehensive error management
+- **[Best Practices](Best-Practices)** - Production deployment guidelines

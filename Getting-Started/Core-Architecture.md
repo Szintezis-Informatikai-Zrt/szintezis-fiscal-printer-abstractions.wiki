@@ -433,7 +433,7 @@ public class FiscalPrinterService
 
 Now that you understand the architecture:
 
-1. **[Fundamental Concepts](../Core-Concepts/Fundamental-Concepts.md)** - Learn fiscal printer concepts
-2. **[Status Monitoring](../System-Management/Status-Monitoring.md)** - Implement health monitoring
-3. **[Error Handling](../Reference/Error-Handling.md)** - Robust error management
-4. **[Integration Patterns](../Integration/)** - Platform-specific implementations
+1. **[Fundamental Concepts](Fundamental-Concepts)** - Learn fiscal printer concepts
+2. **[Status Monitoring](Status-Monitoring)** - Implement health monitoring
+3. **[Error Handling](Error-Handling)** - Robust error management
+4. **[Integration Patterns]()** - Platform-specific implementations

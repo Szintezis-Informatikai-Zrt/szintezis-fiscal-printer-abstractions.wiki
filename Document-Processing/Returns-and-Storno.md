@@ -709,7 +709,7 @@ public async Task<Result<PrintResponse>> SafeReturnProcessingAsync(
 
 ## Related Topics
 
-- **[Sales Receipts](Sales-Receipts.md)** - Original transaction processing
-- **[Business Invoices](Business-Invoices.md)** - B2B transaction corrections
-- **[Error Handling](../Reference/Error-Handling.md)** - Comprehensive error management
-- **[Fundamental Concepts](../Core-Concepts/Fundamental-Concepts.md)** - Document types and lifecycle
+- **[Sales Receipts](Sales-Receipts)** - Original transaction processing
+- **[Business Invoices](Business-Invoices)** - B2B transaction corrections
+- **[Error Handling](Error-Handling)** - Comprehensive error management
+- **[Fundamental Concepts](Fundamental-Concepts)** - Document types and lifecycle

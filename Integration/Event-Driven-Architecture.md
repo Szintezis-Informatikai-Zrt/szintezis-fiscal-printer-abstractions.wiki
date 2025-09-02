@@ -911,7 +911,7 @@ public static class EventDrivenExtensions
 
 ## Related Topics
 
-- **[Background Services](Background-Services.md)** - Automated event processing
-- **[Status Monitoring](../System-Management/Status-Monitoring.md)** - Real-time status events
-- **[Blazor Integration](Blazor-Integration.md)** - UI event integration patterns
-- **[Error Handling](../Reference/Error-Handling.md)** - Event-driven error management
+- **[Background Services](Background-Services)** - Automated event processing
+- **[Status Monitoring](Status-Monitoring)** - Real-time status events
+- **[Blazor Integration](Blazor-Integration)** - UI event integration patterns
+- **[Error Handling](Error-Handling)** - Event-driven error management

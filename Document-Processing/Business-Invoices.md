@@ -733,7 +733,7 @@ private async Task<Result> ValidateCompleteInvoiceAsync(
 
 ## Related Topics
 
-- **[Sales Receipts](Sales-Receipts.md)** - Standard retail transactions
-- **[Returns and Storno](Returns-and-Storno.md)** - Handling invoice corrections
-- **[Payment Methods](../Core-Concepts/Payment-Methods.md)** - Business payment options
-- **[Error Handling](../Reference/Error-Handling.md)** - Comprehensive error management
+- **[Sales Receipts](Sales-Receipts)** - Standard retail transactions
+- **[Returns and Storno](Returns-and-Storno)** - Handling invoice corrections
+- **[Payment Methods](Payment-Methods)** - Business payment options
+- **[Error Handling](Error-Handling)** - Comprehensive error management

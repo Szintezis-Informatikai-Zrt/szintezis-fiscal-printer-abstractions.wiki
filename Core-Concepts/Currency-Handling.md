@@ -627,7 +627,7 @@ public async Task<Result<decimal>> SafeCurrencyConversionAsync(
 
 ## Related Topics
 
-- **[Payment Methods](Payment-Methods.md)** - Complete payment method configuration
-- **[Sales Receipts](../Document-Processing/Sales-Receipts.md)** - Using multi-currency in receipts
-- **[Payment Processing](../System-Management/Payment-Processing.md)** - Transaction processing with currencies
-- **[Currency Configuration](../Configuration/Currency-Configuration.md)** - Advanced currency setup
+- **[Payment Methods](Payment-Methods)** - Complete payment method configuration
+- **[Sales Receipts](Sales-Receipts)** - Using multi-currency in receipts
+- **[Payment Processing](Payment-Processing)** - Transaction processing with currencies
+- **[Currency Configuration](Currency-Configuration)** - Advanced currency setup

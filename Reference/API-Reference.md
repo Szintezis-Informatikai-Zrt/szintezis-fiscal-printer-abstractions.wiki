@@ -477,7 +477,7 @@ if (drawerResult.IsSuccess)
 
 ## Related Documentation
 
-- **[Quick Start Guide](../Getting-Started/Quick-Start-Guide.md)** - Basic usage examples
-- **[Error Handling](Error-Handling.md)** - Comprehensive error management
-- **[Document Processing](../Document-Processing/)** - Document-specific guides
-- **[Configuration](../Configuration/)** - System configuration options
+- **[Quick Start Guide](Quick-Start-Guide)** - Basic usage examples
+- **[Error Handling](Error-Handling)** - Comprehensive error management
+- **[Document Processing]()** - Document-specific guides
+- **[Configuration]()** - System configuration options

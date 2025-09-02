@@ -898,7 +898,7 @@ public class PaymentEntry
 
 ## Related Topics
 
-- **[Status Monitoring](Status-Monitoring.md)** - Real-time system monitoring
-- **[Integration Patterns](../Integration/)** - Application integration approaches
-- **[Error Handling](../Reference/Error-Handling.md)** - Comprehensive error management
-- **[Best Practices](../Reference/Best-Practices.md)** - Production deployment guidelines
+- **[Status Monitoring](Status-Monitoring)** - Real-time system monitoring
+- **[Integration Patterns]()** - Application integration approaches
+- **[Error Handling](Error-Handling)** - Comprehensive error management
+- **[Best Practices](Best-Practices)** - Production deployment guidelines

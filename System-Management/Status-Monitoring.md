@@ -711,7 +711,7 @@ public class DiagnosticReport
 
 ## Related Topics
 
-- **[Error Handling](../Reference/Error-Handling.md)** - Comprehensive error management
-- **[Payment Processing](Payment-Processing.md)** - Transaction processing patterns
-- **[Blazor Integration](../Integration/Blazor-Integration.md)** - Web application integration
-- **[MAUI Integration](../Integration/MAUI-Integration.md)** - Mobile application integration
+- **[Error Handling](Error-Handling)** - Comprehensive error management
+- **[Payment Processing](Payment-Processing)** - Transaction processing patterns
+- **[Blazor Integration](Blazor-Integration)** - Web application integration
+- **[MAUI Integration](MAUI-Integration)** - Mobile application integration

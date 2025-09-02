@@ -1122,7 +1122,7 @@ public class FiscalPrinterBackgroundService
 
 ## Related Topics
 
-- **[Blazor Integration](Blazor-Integration.md)** - Web application integration patterns
-- **[Background Services](Background-Services.md)** - Automated operations and monitoring
-- **[Error Handling](../Reference/Error-Handling.md)** - Comprehensive error management
-- **[Best Practices](../Reference/Best-Practices.md)** - Performance and security guidelines
+- **[Blazor Integration](Blazor-Integration)** - Web application integration patterns
+- **[Background Services](Background-Services)** - Automated operations and monitoring
+- **[Error Handling](Error-Handling)** - Comprehensive error management
+- **[Best Practices](Best-Practices)** - Performance and security guidelines

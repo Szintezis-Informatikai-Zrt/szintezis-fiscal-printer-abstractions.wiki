@@ -803,7 +803,7 @@ public async Task<Result<string>> SafeCashOperationAsync(
 
 ## Related Topics
 
-- **[Fundamental Concepts](../Core-Concepts/Fundamental-Concepts.md)** - Fiscal day lifecycle and operations
-- **[Payment Methods](../Core-Concepts/Payment-Methods.md)** - Understanding payment types in cash operations
-- **[Status Monitoring](../System-Management/Status-Monitoring.md)** - Monitoring printer status during operations
-- **[Error Handling](../Reference/Error-Handling.md)** - Comprehensive error management for cash operations
+- **[Fundamental Concepts](Fundamental-Concepts)** - Fiscal day lifecycle and operations
+- **[Payment Methods](Payment-Methods)** - Understanding payment types in cash operations
+- **[Status Monitoring](Status-Monitoring)** - Monitoring printer status during operations
+- **[Error Handling](Error-Handling)** - Comprehensive error management for cash operations

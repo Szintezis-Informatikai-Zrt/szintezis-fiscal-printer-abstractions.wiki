@@ -544,7 +544,7 @@ private Receipt CreateTestReceipt()
 
 ## Related Topics
 
-- **[Troubleshooting Guide](Troubleshooting-Guide.md)** - Common issues and solutions
-- **[API Reference](API-Reference.md)** - Complete error type documentation
-- **[Best Practices](Best-Practices.md)** - Error handling guidelines
-- **[Status Monitoring](../System-Management/Status-Monitoring.md)** - Prevent errors through monitoring
+- **[Troubleshooting Guide](Troubleshooting-Guide)** - Common issues and solutions
+- **[API Reference](API-Reference)** - Complete error type documentation
+- **[Best Practices](Best-Practices)** - Error handling guidelines
+- **[Status Monitoring](Status-Monitoring)** - Prevent errors through monitoring

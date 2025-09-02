@@ -185,7 +185,7 @@ Documentation/
 
 **Still to Extract:**
 - Fundamental Concepts → `Core-Concepts/Fundamental-Concepts.md`
-- Document Workflows (other types) → `Document-Processing/` files
+- Document Workflows (` files
 - Status Monitoring → `System-Management/Status-Monitoring.md`
 - Payment Processing → `System-Management/Payment-Processing.md`
 - Reporting & Compliance → `System-Management/Reporting-and-Compliance.md`
@@ -221,8 +221,8 @@ Each file should have:
 ### Cross-References
 Use relative links to connect related topics:
 ```markdown
-- **[Error Handling](../Reference/Error-Handling.md)** - Comprehensive error management
-- **[API Reference](../Reference/API-Reference.md)** - Complete method documentation
+- **[Error Handling](Error-Handling)** - Comprehensive error management
+- **[API Reference](API-Reference)** - Complete method documentation
 ```
 
 ## 🔄 Next Steps

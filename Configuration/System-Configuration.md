@@ -889,7 +889,7 @@ public enum ValidationStatus
 
 ## Related Topics
 
-- **[Currency Configuration](Currency-Configuration.md)** - Detailed currency setup and management
-- **[Payment Configuration](Payment-Configuration.md)** - Custom payment methods configuration
-- **[Hardware Settings](Hardware-Settings.md)** - Printer and communication optimization
-- **[Error Handling](../Reference/Error-Handling.md)** - Configuration error management
+- **[Currency Configuration](Currency-Configuration)** - Detailed currency setup and management
+- **[Payment Configuration](Payment-Configuration)** - Custom payment methods configuration
+- **[Hardware Settings](Hardware-Settings)** - Printer and communication optimization
+- **[Error Handling](Error-Handling)** - Configuration error management

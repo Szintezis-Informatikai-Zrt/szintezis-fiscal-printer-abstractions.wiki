@@ -5,66 +5,66 @@ Welcome to the comprehensive documentation for the CronisNext Fiscal Printer Lib
 ## 📚 Documentation Structure
 
 ### Getting Started
-- **[Installation & Setup](Getting-Started/Installation-and-Setup.md)** - Install packages and configure your project
-- **[Quick Start Guide](Getting-Started/Quick-Start-Guide.md)** - Your first fiscal receipt in minutes
-- **[Core Architecture](Getting-Started/Core-Architecture.md)** - Understanding the library structure
+- **[Installation & Setup](Installation-and-Setup)** - Install packages and configure your project
+- **[Quick Start Guide](Quick-Start-Guide)** - Your first fiscal receipt in minutes
+- **[Core Architecture](Core-Architecture)** - Understanding the library structure
 
 ### Core Concepts
-- **[Fundamental Concepts](Core-Concepts/Fundamental-Concepts.md)** - Fiscal day lifecycle, document types, VAT categories
-- **[Payment Methods](Core-Concepts/Payment-Methods.md)** - 24 payment types and multi-currency support
-- **[Currency Handling](Core-Concepts/Currency-Handling.md)** - Exchange rates and foreign currency management
+- **[Fundamental Concepts](Fundamental-Concepts)** - Fiscal day lifecycle, document types, VAT categories
+- **[Payment Methods](Payment-Methods)** - 24 payment types and multi-currency support
+- **[Currency Handling](Currency-Handling)** - Exchange rates and foreign currency management
 
 ### Document Processing
-- **[Sales Receipts](Document-Processing/Sales-Receipts.md)** - Standard retail transactions
-- **[Business Invoices](Document-Processing/Business-Invoices.md)** - B2B transactions with customer data
-- **[Returns and Storno](Document-Processing/Returns-and-Storno.md)** - Transaction corrections and refunds
-- **[Cash Operations](Document-Processing/Cash-Operations.md)** - Pay-in, pay-out, and drawer management
-- **[Empties Tickets](Document-Processing/Empties-Tickets.md)** - Container deposit returns
-- **[Non-Fiscal Documents](Document-Processing/Non-Fiscal-Documents.md)** - Promotional and informational printing
+- **[Sales Receipts](Sales-Receipts)** - Standard retail transactions
+- **[Business Invoices](Business-Invoices)** - B2B transactions with customer data
+- **[Returns and Storno](Returns-and-Storno)** - Transaction corrections and refunds
+- **[Cash Operations](Cash-Operations)** - Pay-in, pay-out, and drawer management
+- **[Empties Tickets](Empties-Tickets)** - Container deposit returns
+- **[Non-Fiscal Documents](Non-Fiscal-Documents)** - Promotional and informational printing
 
 ### System Management
-- **[Status Monitoring](System-Management/Status-Monitoring.md)** - Real-time hardware monitoring and initialization
-- **[Payment Processing](System-Management/Payment-Processing.md)** - Comprehensive payment handling and validation
-- **[Reporting & Compliance](System-Management/Reporting-and-Compliance.md)** - X-reports, Z-reports, and audit trails
-- **[Customer Display](System-Management/Customer-Display.md)** - Real-time customer communication
+- **[Status Monitoring](Status-Monitoring)** - Real-time hardware monitoring and initialization
+- **[Payment Processing](Payment-Processing)** - Comprehensive payment handling and validation
+- **[Reporting & Compliance](Reporting-and-Compliance)** - X-reports, Z-reports, and audit trails
+- **[Customer Display](Customer-Display)** - Real-time customer communication
 
 ### Configuration
-- **[System Configuration](Configuration/System-Configuration.md)** - Transaction limits and system properties
-- **[Currency Configuration](Configuration/Currency-Configuration.md)** - Exchange rates and custom currencies
-- **[Payment Configuration](Configuration/Payment-Configuration.md)** - Custom payment methods setup
-- **[Hardware Settings](Configuration/Hardware-Settings.md)** - Communication and printer optimization
+- **[System Configuration](System-Configuration)** - Transaction limits and system properties
+- **[Currency Configuration](Currency-Configuration)** - Exchange rates and custom currencies
+- **[Payment Configuration](Payment-Configuration)** - Custom payment methods setup
+- **[Hardware Settings](Hardware-Settings)** - Communication and printer optimization
 
 ### Integration
-- **[Blazor Integration](Integration/Blazor-Integration.md)** - Web application patterns and components
-- **[MAUI Integration](Integration/MAUI-Integration.md)** - Cross-platform mobile and desktop apps
-- **[Background Services](Integration/Background-Services.md)** - Automated operations and monitoring
-- **[Event-Driven Architecture](Integration/Event-Driven-Architecture.md)** - Reactive application patterns
+- **[Blazor Integration](Blazor-Integration)** - Web application patterns and components
+- **[MAUI Integration](MAUI-Integration)** - Cross-platform mobile and desktop apps
+- **[Background Services](Background-Services)** - Automated operations and monitoring
+- **[Event-Driven Architecture](Event-Driven-Architecture)** - Reactive application patterns
 
 ### Troubleshooting & Reference
-- **[Error Handling](Reference/Error-Handling.md)** - Error types, patterns, and recovery strategies
-- **[API Reference](Reference/API-Reference.md)** - Complete method and model documentation
-- **[Troubleshooting Guide](Reference/Troubleshooting-Guide.md)** - Common issues and solutions
-- **[Best Practices](Reference/Best-Practices.md)** - Performance, security, and operational guidelines
+- **[Error Handling](Error-Handling)** - Error types, patterns, and recovery strategies
+- **[API Reference](API-Reference)** - Complete method and model documentation
+- **[Troubleshooting Guide](Troubleshooting-Guide)** - Common issues and solutions
+- **[Best Practices](Best-Practices)** - Performance, security, and operational guidelines
 
 ## 🚀 Quick Navigation
 
 ### For Developers New to the Library
-1. Start with [Installation & Setup](Getting-Started/Installation-and-Setup.md)
-2. Follow the [Quick Start Guide](Getting-Started/Quick-Start-Guide.md)
-3. Understand [Fundamental Concepts](Core-Concepts/Fundamental-Concepts.md)
-4. Learn about [Sales Receipts](Document-Processing/Sales-Receipts.md)
+1. Start with [Installation & Setup](Installation-and-Setup)
+2. Follow the [Quick Start Guide](Quick-Start-Guide)
+3. Understand [Fundamental Concepts](Fundamental-Concepts)
+4. Learn about [Sales Receipts](Sales-Receipts)
 
 ### For Integration Engineers
-1. Review [Core Architecture](Getting-Started/Core-Architecture.md)
-2. Choose your platform: [Blazor](Integration/Blazor-Integration.md) or [MAUI](Integration/MAUI-Integration.md)
-3. Implement [Error Handling](Reference/Error-Handling.md)
-4. Set up [Status Monitoring](System-Management/Status-Monitoring.md)
+1. Review [Core Architecture](Core-Architecture)
+2. Choose your platform: [Blazor](MAUI-Integration)
+3. Implement [Error Handling](Error-Handling)
+4. Set up [Status Monitoring](Status-Monitoring)
 
 ### For System Administrators
-1. Configure [System Settings](Configuration/System-Configuration.md)
-2. Set up [Payment Methods](Configuration/Payment-Configuration.md)
-3. Review [Best Practices](Reference/Best-Practices.md)
-4. Learn [Troubleshooting](Reference/Troubleshooting-Guide.md)
+1. Configure [System Settings](System-Configuration)
+2. Set up [Payment Methods](Payment-Configuration)
+3. Review [Best Practices](Best-Practices)
+4. Learn [Troubleshooting](Troubleshooting-Guide)
 
 ## 📋 Key Features
 
@@ -79,10 +79,10 @@ Welcome to the comprehensive documentation for the CronisNext Fiscal Printer Lib
 
 ## 🎯 Getting Help
 
-- **Common Issues**: Check the [Troubleshooting Guide](Reference/Troubleshooting-Guide.md)
-- **API Questions**: See the [API Reference](Reference/API-Reference.md)
-- **Integration Help**: Browse the [Integration](Integration/) section
-- **Best Practices**: Review [Best Practices](Reference/Best-Practices.md)
+- **Common Issues**: Check the [Troubleshooting Guide](Troubleshooting-Guide)
+- **API Questions**: See the [API Reference](API-Reference)
+- **Integration Help**: Browse the [Integration]() section
+- **Best Practices**: Review [Best Practices](Best-Practices)
 
 ## 🔄 Latest Updates
 

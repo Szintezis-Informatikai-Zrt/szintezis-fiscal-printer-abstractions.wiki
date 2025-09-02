@@ -872,7 +872,7 @@ public class PaymentErrorHandler
 
 ## Related Topics
 
-- **[Payment Methods](../Core-Concepts/Payment-Methods.md)** - Complete payment method configuration
-- **[Currency Handling](../Core-Concepts/Currency-Handling.md)** - Multi-currency support and exchange rates
-- **[Sales Receipts](../Document-Processing/Sales-Receipts.md)** - Using payments in receipt transactions
-- **[Error Handling](../Reference/Error-Handling.md)** - Comprehensive error management
+- **[Payment Methods](Payment-Methods)** - Complete payment method configuration
+- **[Currency Handling](Currency-Handling)** - Multi-currency support and exchange rates
+- **[Sales Receipts](Sales-Receipts)** - Using payments in receipt transactions
+- **[Error Handling](Error-Handling)** - Comprehensive error management

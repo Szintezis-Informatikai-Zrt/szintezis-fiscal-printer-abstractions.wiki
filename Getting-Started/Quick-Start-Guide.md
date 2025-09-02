@@ -4,7 +4,7 @@ Get up and running with the CronisNext Fiscal Printer Library in just a few minu
 
 ## Prerequisites
 
-- ✅ [Installation & Setup](Installation-and-Setup.md) completed
+- ✅ [Installation & Setup](Installation-and-Setup) completed
 - ✅ FisCat printer service running
 - ✅ Basic understanding of dependency injection
 
@@ -436,20 +436,20 @@ else
 Now that you can print basic receipts, explore these topics:
 
 ### Core Concepts
-- **[Fundamental Concepts](../Core-Concepts/Fundamental-Concepts.md)** - Fiscal day lifecycle and document types
-- **[Payment Methods](../Core-Concepts/Payment-Methods.md)** - All 24 payment types and configuration
+- **[Fundamental Concepts](Fundamental-Concepts)** - Fiscal day lifecycle and document types
+- **[Payment Methods](Payment-Methods)** - All 24 payment types and configuration
 
 ### Document Types
-- **[Business Invoices](../Document-Processing/Business-Invoices.md)** - B2B transactions with customer data
-- **[Returns & Storno](../Document-Processing/Returns-and-Storno.md)** - Handle refunds and cancellations
+- **[Business Invoices](Business-Invoices)** - B2B transactions with customer data
+- **[Returns & Storno](Returns-and-Storno)** - Handle refunds and cancellations
 
 ### System Management
-- **[Status Monitoring](../System-Management/Status-Monitoring.md)** - Monitor printer health
-- **[Error Handling](../Reference/Error-Handling.md)** - Comprehensive error management
+- **[Status Monitoring](Status-Monitoring)** - Monitor printer health
+- **[Error Handling](Error-Handling)** - Comprehensive error management
 
 ### Integration
-- **[Blazor Integration](../Integration/Blazor-Integration.md)** - Web application patterns
-- **[MAUI Integration](../Integration/MAUI-Integration.md)** - Mobile and desktop apps
+- **[Blazor Integration](Blazor-Integration)** - Web application patterns
+- **[MAUI Integration](MAUI-Integration)** - Mobile and desktop apps
 
 ## Troubleshooting Quick Start
 
@@ -484,4 +484,4 @@ Now that you can print basic receipts, explore these topics:
    }
    ```
 
-For more help, see the [Troubleshooting Guide](../Reference/Troubleshooting-Guide.md).
+For more help, see the [Troubleshooting Guide](Troubleshooting-Guide).

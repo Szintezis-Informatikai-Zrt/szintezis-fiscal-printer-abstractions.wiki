@@ -604,8 +604,8 @@ private async Task<Result> OpenFiscalDayAsync(CancellationToken cancellationToke
 
 ## Related Topics
 
-- **[Payment Methods](../Core-Concepts/Payment-Methods.md)** - All 24 payment types
-- **[Currency Handling](../Core-Concepts/Currency-Handling.md)** - Multi-currency transactions
-- **[Business Invoices](Business-Invoices.md)** - B2B transactions
-- **[Error Handling](../Reference/Error-Handling.md)** - Comprehensive error management
-- **[API Reference](../Reference/API-Reference.md)** - Complete Receipt model documentation
+- **[Payment Methods](Payment-Methods)** - All 24 payment types
+- **[Currency Handling](Currency-Handling)** - Multi-currency transactions
+- **[Business Invoices](Business-Invoices)** - B2B transactions
+- **[Error Handling](Error-Handling)** - Comprehensive error management
+- **[API Reference](API-Reference)** - Complete Receipt model documentation

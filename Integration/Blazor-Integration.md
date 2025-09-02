@@ -1017,7 +1017,7 @@ public enum TransactionType
 
 ## Related Topics
 
-- **[MAUI Integration](MAUI-Integration.md)** - Cross-platform mobile integration
-- **[Background Services](Background-Services.md)** - Automated operations and monitoring
-- **[Event-Driven Architecture](Event-Driven-Architecture.md)** - Reactive application patterns
-- **[Error Handling](../Reference/Error-Handling.md)** - Comprehensive error management
+- **[MAUI Integration](MAUI-Integration)** - Cross-platform mobile integration
+- **[Background Services](Background-Services)** - Automated operations and monitoring
+- **[Event-Driven Architecture](Event-Driven-Architecture)** - Reactive application patterns
+- **[Error Handling](Error-Handling)** - Comprehensive error management

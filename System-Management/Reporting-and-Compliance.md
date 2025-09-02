@@ -862,7 +862,7 @@ public enum ReportFormat
 
 ## Related Topics
 
-- **[Error Handling](../Reference/Error-Handling.md)** - Report generation error management
-- **[Best Practices](../Reference/Best-Practices.md)** - Operational excellence guidelines
-- **[Status Monitoring](Status-Monitoring.md)** - Real-time system monitoring
-- **[Troubleshooting Guide](../Reference/Troubleshooting-Guide.md)** - Common reporting issues
+- **[Error Handling](Error-Handling)** - Report generation error management
+- **[Best Practices](Best-Practices)** - Operational excellence guidelines
+- **[Status Monitoring](Status-Monitoring)** - Real-time system monitoring
+- **[Troubleshooting Guide](Troubleshooting-Guide)** - Common reporting issues

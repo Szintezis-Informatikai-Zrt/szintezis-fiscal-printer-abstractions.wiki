@@ -1133,7 +1133,7 @@ public enum PaymentTemplate
 
 ## Related Topics
 
-- **[Payment Methods](../Core-Concepts/Payment-Methods.md)** - Complete payment method overview
-- **[Payment Processing](../System-Management/Payment-Processing.md)** - Payment transaction handling
-- **[Currency Configuration](Currency-Configuration.md)** - Multi-currency setup
-- **[System Configuration](System-Configuration.md)** - General system settings
+- **[Payment Methods](Payment-Methods)** - Complete payment method overview
+- **[Payment Processing](Payment-Processing)** - Payment transaction handling
+- **[Currency Configuration](Currency-Configuration)** - Multi-currency setup
+- **[System Configuration](System-Configuration)** - General system settings

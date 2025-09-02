@@ -328,7 +328,7 @@ var isValid = Math.Abs(calculatedTotal - paymentTotal) < 0.01m;
 
 ## Related Topics
 
-- **[Payment Methods](Payment-Methods.md)** - Detailed payment configuration
-- **[Currency Handling](Currency-Handling.md)** - Multi-currency setup and management
-- **[Sales Receipts](../Document-Processing/Sales-Receipts.md)** - Basic transaction processing
-- **[Status Monitoring](../System-Management/Status-Monitoring.md)** - Hardware monitoring and initialization
+- **[Payment Methods](Payment-Methods)** - Detailed payment configuration
+- **[Currency Handling](Currency-Handling)** - Multi-currency setup and management
+- **[Sales Receipts](Sales-Receipts)** - Basic transaction processing
+- **[Status Monitoring](Status-Monitoring)** - Hardware monitoring and initialization
