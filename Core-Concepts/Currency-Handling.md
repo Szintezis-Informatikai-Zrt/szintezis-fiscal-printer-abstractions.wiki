@@ -8,17 +8,17 @@ The system supports **multiple currency layers** with different purposes and con
 
 ```mermaid
 graph TD
-    A[Currency System] → B[Local Currency<br/>Primary]
-    A → C[Euro Currency<br/>Built-in]
-    A → D[Custom Currencies<br/>Up to 5]
+    A[Currency System] --> B[Local Currency<br/>Primary]
+    A --> C[Euro Currency<br/>Built-in]
+    A --> D[Custom Currencies<br/>Up to 5]
     
-    B → E[Direct Processing]
-    C → F[Configurable Rate]
-    D → G[Custom Rates]
+    B --> E[Direct Processing]
+    C --> F[Configurable Rate]
+    D --> G[Custom Rates]
     
-    F → H[Auto Conversion]
-    G → H
-    H → I[Local Currency Reporting]
+    F --> H[Auto Conversion]
+    G --> H
+    H --> I[Local Currency Reporting]
 ```
 
 ## Local Currency (Base Currency)
