@@ -8,21 +8,21 @@ Event-driven patterns provide a robust foundation for building reactive fiscal p
 
 ```mermaid
 graph TD
-    A[Fiscal Operations] → B[Domain Events]
-    B → C[Event Aggregator]
-    C → D[Event Handlers]
-    D → E[Business Logic]
-    D → F[UI Updates]
-    D → G[External Integrations]
+    A[Fiscal Operations] --> B[Domain Events]
+    B --> C[Event Aggregator]
+    C --> D[Event Handlers]
+    D --> E[Business Logic]
+    D --> F[UI Updates]
+    D --> G[External Integrations]
     
-    H[Printer Status] → I[Status Events]
-    I → C
-    J[Transaction Events] → C
-    K[Configuration Events] → C
+    H[Printer Status] --> I[Status Events]
+    I --> C
+    J[Transaction Events] --> C
+    K[Configuration Events] --> C
     
-    L[Event Store] → M[Event Sourcing]
-    N[Command Handlers] → A
-    O[Query Handlers] → P[Read Models]
+    L[Event Store] --> M[Event Sourcing]
+    N[Command Handlers] --> A
+    O[Query Handlers] --> P[Read Models]
 ```
 
 ### Core Event Patterns

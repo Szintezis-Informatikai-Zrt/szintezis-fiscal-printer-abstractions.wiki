@@ -8,15 +8,15 @@ MAUI integration leverages platform-specific services and dependency injection f
 
 ```mermaid
 graph TD
-    A[MAUI Application] → B[Platform Services]
-    B → C[Fiscal Printer Services]
-    C → D[Hardware Communication]
+    A[MAUI Application] --> B[Platform Services]
+    B --> C[Fiscal Printer Services]
+    C --> D[Hardware Communication]
     
-    E[Shared UI] → F[Platform-Specific Views]
-    F → G[Native Controls]
+    E[Shared UI] --> F[Platform-Specific Views]
+    F --> G[Native Controls]
     
-    H[Background Services] → I[Platform Tasks]
-    I → J[Notifications]
+    H[Background Services] --> I[Platform Tasks]
+    I --> J[Notifications]
 ```
 
 ### Platform Support Matrix

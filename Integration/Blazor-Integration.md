@@ -8,16 +8,16 @@ Blazor integration follows a reactive pattern with real-time updates and compone
 
 ```mermaid
 graph TD
-    A[Blazor Application] → B[Fiscal Services]
-    B → C[Printer Context]
-    C → D[Hardware Communication]
+    A[Blazor Application] --> B[Fiscal Services]
+    B --> C[Printer Context]
+    C --> D[Hardware Communication]
     
-    E[UI Components] → F[Event Subscriptions]
-    F → G[Real-time Updates]
-    G → H[State Management]
+    E[UI Components] --> F[Event Subscriptions]
+    F --> G[Real-time Updates]
+    G --> H[State Management]
     
-    I[Background Services] → C
-    J[SignalR Integration] → E
+    I[Background Services] --> C
+    J[SignalR Integration] --> E
 ```
 
 ### Integration Layers

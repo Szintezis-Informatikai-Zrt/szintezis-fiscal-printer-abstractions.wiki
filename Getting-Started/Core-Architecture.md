@@ -8,9 +8,9 @@ The library follows **clean architecture principles** with clear separation betw
 
 ```mermaid
 graph TB
-    A[Your Application] → B[CronisNext.FiscalPrinter.Abstractions]
-    B → C[Szintezis.FisCat.Aee Implementation]
-    C → D[FisCat Hardware]
+    A[Your Application] --> B[CronisNext.FiscalPrinter.Abstractions]
+    B --> C[Szintezis.FisCat.Aee Implementation]
+    C --> D[FisCat Hardware]
     
     E[Telemetry Proxy] -.-> B
     F[Status Monitoring] -.-> B
@@ -71,12 +71,12 @@ public interface IPrinterContext
 **State Flow:**
 ```mermaid
 graph LR
-    A[Not Initialized] → B[Initialize()]
-    B → C[Initializing...]
-    C → D{Hardware OK?}
-    D →|Yes| E[Initialized = true]
-    D →|No| F[Error State]
-    E → G[Ready for Operations]
+    A[Not Initialized] --> B[Initialize]
+    B --> C[Initializing...]
+    C --> D{Hardware OK?}
+    D -->|Yes| E[Initialized = true]
+    D -->|No| F[Error State]
+    E --> G[Ready for Operations]
 ```
 
 ### 3. Status Monitoring
@@ -85,15 +85,15 @@ Real-time hardware monitoring through automatic background services:
 
 ```mermaid
 graph LR
-    A[Hardware] → B[RefreshStatusAsync]
-    B → C[PrinterStatus Response]
-    C → D[IPrinterContext.SetStatus]
-    D → E[State Evaluation]
-    E → F[PrinterStatusType Update]
-    F → G[Event Publication]
-    G → H[UI Updates]
+    A[Hardware] --> B[RefreshStatusAsync]
+    B --> C[PrinterStatus Response]
+    C --> D[IPrinterContext.SetStatus]
+    D --> E[State Evaluation]
+    E --> F[PrinterStatusType Update]
+    F --> G[Event Publication]
+    G --> H[UI Updates]
     
-    I[Background Service<br/>5 Second Interval] -.-> B
+    I[Background Service 5 Second Interval] -.-> B
 ```
 
 **Status Types:**
@@ -120,15 +120,15 @@ public class Result<T>
 **Error Hierarchy:**
 ```mermaid
 graph TD
-    A[Error Base] → B[Hardware Errors]
-    A → C[Communication Errors]  
-    A → D[Business Logic Errors]
-    A → E[Configuration Errors]
+    A[Error Base] --> B[Hardware Errors]
+    A --> C[Communication Errors]  
+    A --> D[Business Logic Errors]
+    A --> E[Configuration Errors]
     
-    B → F[PrinterCoverOpenError]
-    B → G[PaperError]
-    C → H[CommunicationTimeoutError]
-    D → I[ReceiptNumberError]
+    B --> F[PrinterCoverOpenError]
+    B --> G[PaperError]
+    C --> H[CommunicationTimeoutError]
+    D --> I[ReceiptNumberError]
 ```
 
 ## Layered Architecture
@@ -192,11 +192,11 @@ services.AddFisCatPrinter(uri, eventConfig)
 **Telemetry Proxy Pattern:**
 ```mermaid
 graph LR
-    A[Your Code] → B[IFiscalPrinterService]
-    B → C[TelemetryProxy]
-    C → D[Logging & Metrics]
-    C → E[Actual Implementation]
-    E → F[Hardware]
+    A[Your Code] --> B[IFiscalPrinterService]
+    B --> C[TelemetryProxy]
+    C --> D[Logging & Metrics]
+    C --> E[Actual Implementation]
+    E --> F[Hardware]
 ```
 
 ## Event-Driven Architecture
@@ -224,12 +224,12 @@ services.AddFisCatPrinter(
 
 ```mermaid
 graph TB
-    A[Your Application] → B[IFiscalPrinterService]
-    B → C[HTTP Client]
-    C → D[FisCat Service<br/>Port 8080]
-    D → E[Printer Hardware]
+    A[Your Application] --> B[IFiscalPrinterService]
+    B --> C[HTTP Client]
+    C --> D[FisCat Service Port 8080]
+    D --> E[Printer Hardware]
     
-    F[Background Monitor] → C
+    F[Background Monitor] --> C
     G[Status Updates] -.-> F
 ```
 
@@ -267,13 +267,13 @@ Errors flow through the architecture layers:
 
 ```mermaid
 graph TB
-    A[Hardware Error] → B[HTTP Response]
-    B → C[Implementation Layer]
-    C → D[Result<T> with Error]
-    D → E[Telemetry Proxy]
-    E → F[Logging & Metrics]
-    E → G[Your Application Code]
-    G → H[Error Handling Logic]
+    A[Hardware Error] --> B[HTTP Response]
+    B --> C[Implementation Layer]
+    C --> D[Result with Error]
+    D --> E[Telemetry Proxy]
+    E --> F[Logging & Metrics]
+    E --> G[Your Application Code]
+    G --> H[Error Handling Logic]
 ```
 
 **Error Handling Chain:**

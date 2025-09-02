@@ -8,12 +8,12 @@ Payment processing follows a **tender-based approach** where each payment method
 
 ```mermaid
 graph TD
-    A[Payment Request] → B[Tender Collection]
-    B → C[Payment Method Validation]
-    C → D[Currency Conversion]
-    D → E[Drawer Balance Update]
-    E → F[Transaction Recording]
-    F → G[Receipt Generation]
+    A[Payment Request] --> B[Tender Collection]
+    B --> C[Payment Method Validation]
+    C --> D[Currency Conversion]
+    D --> E[Drawer Balance Update]
+    E --> F[Transaction Recording]
+    F --> G[Receipt Generation]
     
     H[Exchange Rates] -.-> D
     I[Custom Payment Config] -.-> C

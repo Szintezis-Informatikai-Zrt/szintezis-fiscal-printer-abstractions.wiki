@@ -8,19 +8,19 @@ The reporting system follows a structured approach to data collection, processin
 
 ```mermaid
 graph TD
-    A[Fiscal Operations] → B[Transaction Data]
-    B → C[Real-Time Aggregation]
-    C → D[Report Generation]
-    D → E[Compliance Validation]
-    E → F[Output Formats]
+    A[Fiscal Operations] --> B[Transaction Data]
+    B --> C[Real-Time Aggregation]
+    C --> D[Report Generation]
+    D --> E[Compliance Validation]
+    E --> F[Output Formats]
     
-    G[X-Reports] → H[Interim Analysis]
-    I[Z-Reports] → J[Daily Closure]
-    K[Custom Reports] → L[Business Intelligence]
+    G[X-Reports] --> H[Interim Analysis]
+    I[Z-Reports] --> J[Daily Closure]
+    K[Custom Reports] --> L[Business Intelligence]
     
-    H → M[Management Oversight]
-    J → N[Tax Compliance]
-    L → O[Business Decisions]
+    H --> M[Management Oversight]
+    J --> N[Tax Compliance]
+    L --> O[Business Decisions]
 ```
 
 ### Report Categories
