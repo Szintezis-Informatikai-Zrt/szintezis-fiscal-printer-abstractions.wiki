@@ -8,16 +8,16 @@ Business invoices differ from standard receipts in several key requirements:
 
 ```mermaid
 graph TD
-    A[Business Invoice] → B[Complete Customer Data]
-    A → C[Product Codes Required]
-    A → D[Higher Value Limits]
-    A → E[Enhanced Audit Trail]
+    A[Business Invoice] --> B[Complete Customer Data]
+    A --> C[Product Codes Required]
+    A --> D[Higher Value Limits]
+    A --> E[Enhanced Audit Trail]
     
-    B → F[Tax Registration Number]
-    B → G[Full Business Address]
-    C → H[SKU/Product Identification]
-    D → I[Increased Transaction Limits]
-    E → J[Detailed Business Records]
+    B --> F[Tax Registration Number]
+    B --> G[Full Business Address]
+    C --> H[SKU/Product Identification]
+    D --> I[Increased Transaction Limits]
+    E --> J[Detailed Business Records]
 ```
 
 ### Key Differences from Receipts
