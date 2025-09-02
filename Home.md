@@ -1,4 +1,4 @@
-# CronisNext Fiscal Printer Library Documentation
+﻿# CronisNext Fiscal Printer Library Documentation
 
 Welcome to the comprehensive documentation for the CronisNext Fiscal Printer Library - a robust .NET library for integrating fiscal printer functionality into point-of-sale applications.
 
