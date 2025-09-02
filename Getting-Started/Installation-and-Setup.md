@@ -1,6 +1,6 @@
 ﻿# Installation & Setup
 
-This guide walks you through installing and configuring the CronisNext Fiscal Printer Library in your .NET application.
+This guide walks you through installing and configuring the Celeste Fiscal Printer Library in your .NET application.
 
 ## Package Requirements
 
