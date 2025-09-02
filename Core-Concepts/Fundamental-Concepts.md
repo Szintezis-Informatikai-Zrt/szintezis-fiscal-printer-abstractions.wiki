@@ -8,13 +8,13 @@ The fiscal printer operates within a **daily cycle** that controls when transact
 
 ```mermaid
 graph TD
-    A[Day Closed] → B[Open Day]
-    B → C[Process Transactions]
-    C → C
-    C → D[Print Z-Report]
-    D → A
+    A[Day Closed] --> B[Open Day]
+    B --> C[Process Transactions]
+    C --> C
+    C --> D[Print Z-Report]
+    D --> A
     
-    E[Pay-In Operations] → B
+    E[Pay-In Operations] --> B
     F[X-Reports] -.-> C
 ```
 
