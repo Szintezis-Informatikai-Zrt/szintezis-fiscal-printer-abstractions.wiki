@@ -20,8 +20,8 @@ graph TD
     C --> I[Bank Deposits]
     C --> J[Petty Cash Withdrawal]
     
-    D → K[X-Data Reading]
-    D → L[Drawer Reconciliation]
+    D --> K[X-Data Reading]
+    D --> L[Drawer Reconciliation]
 ```
 
 ### Operation Categories
