@@ -8,17 +8,17 @@ Cash operations are fundamental to fiscal printer functionality, controlling the
 
 ```mermaid
 graph TD
-    A[Cash Operations] → B[Pay-In Operations]
-    A → C[Pay-Out Operations]
-    A → D[Drawer Reading]
+    A[Cash Operations] --> B[Pay-In Operations]
+    A --> C[Pay-Out Operations]
+    A --> D[Drawer Reading]
     
-    B → E[Day Opening]
-    B → F[Cash Deposits]
-    B → G[Change Fund Addition]
+    B --> E[Day Opening]
+    B --> F[Cash Deposits]
+    B --> G[Change Fund Addition]
     
-    C → H[Cash Removal]
-    C → I[Bank Deposits]
-    C → J[Petty Cash Withdrawal]
+    C --> H[Cash Removal]
+    C --> I[Bank Deposits]
+    C --> J[Petty Cash Withdrawal]
     
     D → K[X-Data Reading]
     D → L[Drawer Reconciliation]
