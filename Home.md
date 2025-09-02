@@ -1,6 +1,6 @@
 ﻿# Celeste Fiscal Printer Library Documentation
 
-Welcome to the comprehensive documentation for the CronisNext Fiscal Printer Library - a robust .NET library for integrating fiscal printer functionality into point-of-sale applications.
+Welcome to the comprehensive documentation for the Celeste Fiscal Printer Library - a robust .NET library for integrating fiscal printer functionality into point-of-sale applications.
 
 ## 📚 Documentation Structure
 
