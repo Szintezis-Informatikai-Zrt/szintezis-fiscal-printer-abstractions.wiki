@@ -8,18 +8,18 @@ Customer display integration provides seamless communication between the POS sys
 
 ```mermaid
 graph TD
-    A[POS Application] → B[Display Manager]
-    B → C[Display Commands]
-    C → D[Hardware Interface]
-    D → E[Customer Display]
+    A[POS Application] --> B[Display Manager]
+    B --> C[Display Commands]
+    C --> D[Hardware Interface]
+    D --> E[Customer Display]
     
-    F[Transaction Events] → G[Display Updates]
-    G → H[Real-time Feedback]
-    H → I[Customer Interface]
+    F[Transaction Events] --> G[Display Updates]
+    G --> H[Real-time Feedback]
+    H --> I[Customer Interface]
     
-    J[Message Queue] → K[Display Scheduler]
-    K → L[Content Management]
-    L → M[Visual Presentation]
+    J[Message Queue] --> K[Display Scheduler]
+    K --> L[Content Management]
+    L --> M[Visual Presentation]
 ```
 
 ### Display Types and Capabilities
