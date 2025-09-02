@@ -8,11 +8,11 @@ The library implements **continuous status monitoring** through a multi-layered 
 
 ```mermaid
 graph TD
-    A[Hardware Status] → B[Background Service]
-    B → C[IPrinterContext Updates]
-    C → D[Status Evaluation]
-    D → E[Event Publication]
-    E → F[Application Notifications]
+    A[Hardware Status] --> B[Background Service]
+    B --> C[IPrinterContext Updates]
+    C --> D[Status Evaluation]
+    D --> E[Event Publication]
+    E --> F[Application Notifications]
     
     G[Every 5 Seconds] -.-> B
     H[Real-time Updates] -.-> E
@@ -90,17 +90,17 @@ public class FiscalOperationService
 
 ```mermaid
 graph TD
-    A[Application Startup] → B[Context.Initialize()]
-    B → C[Background Communication Setup]
-    C → D{Hardware Response?}
-    D →|Success| E[Status Refresh Loop]
-    D →|Failure| F[Set Error State]
-    E → G[Context.Initialized = true]
-    F → H[Context.State = Error]
-    G → I[Ready for Operations]
+    A[Application Startup] --> B[Context.Initialize()]
+    B --> C[Background Communication Setup]
+    C --> D{Hardware Response?}
+    D -->|Success| E[Status Refresh Loop]
+    D -->|Failure| F[Set Error State]
+    E --> G[Context.Initialized = true]
+    F --> H[Context.State = Error]
+    G --> I[Ready for Operations]
     
-    J[UpdateFiscalPrinterHostedService] → E
-    K[Every 5 Seconds] → J
+    J[UpdateFiscalPrinterHostedService] --> E
+    K[Every 5 Seconds] --> J
 ```
 
 ### Initialization Implementation
@@ -269,7 +269,7 @@ public class StatusMonitoringService : BackgroundService
             // Publish state change event if state changed
             if (previousState != currentState)
             {
-                _logger.LogInformation("Printer state changed: {PreviousState} → {CurrentState}", 
+                _logger.LogInformation("Printer state changed: {PreviousState} -> {CurrentState}", 
                     previousState, currentState);
 
                 await _eventAggregator.PublishAsync(new PrinterStateChangedEvent

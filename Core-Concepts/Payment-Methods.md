@@ -8,15 +8,15 @@ The payment system is organized into **four distinct categories** with specific 
 
 ```mermaid
 graph TD
-    A[24 Payment Methods] → B[Core Payments - 3]
-    A → C[Foreign Currencies - 5]
-    A → D[Other Payments - 8]
-    A → E[Custom Payments - 8]
+    A[24 Payment Methods] --> B[Core Payments - 3]
+    A --> C[Foreign Currencies - 5]
+    A --> D[Other Payments - 8]
+    A --> E[Custom Payments - 8]
     
-    B → F[LocalCash, CreditCard, ForeignCash]
-    C → G[CustomForeignCurrency01-05]
-    D → H[OtherPayment01-08]
-    E → I[CustomPayment01-08]
+    B --> F[LocalCash, CreditCard, ForeignCash]
+    C --> G[CustomForeignCurrency01-05]
+    D --> H[OtherPayment01-08]
+    E --> I[CustomPayment01-08]
 ```
 
 ## Core Payment Types (3 Methods)

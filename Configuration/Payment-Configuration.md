@@ -8,21 +8,21 @@ Payment configuration enables flexible payment method management with custom def
 
 ```mermaid
 graph TD
-    A[Payment Configuration] → B[Core Payment Types]
-    A → C[Custom Payment Methods]
-    A → D[Payment Rules Engine]
+    A[Payment Configuration] --> B[Core Payment Types]
+    A --> C[Custom Payment Methods]
+    A --> D[Payment Rules Engine]
     
-    B → E[Cash Payments]
-    B → F[Card Payments]
-    B → G[Foreign Currency]
+    B --> E[Cash Payments]
+    B --> F[Card Payments]
+    B --> G[Foreign Currency]
     
-    C → H[Custom Payment Names]
-    C → I[Business-Specific Methods]
-    C → J[Integration Mappings]
+    C --> H[Custom Payment Names]
+    C --> I[Business-Specific Methods]
+    C --> J[Integration Mappings]
     
-    D → K[Validation Rules]
-    D → L[Limits & Restrictions]
-    D → M[Approval Workflows]
+    D --> K[Validation Rules]
+    D --> L[Limits & Restrictions]
+    D --> M[Approval Workflows]
 ```
 
 ### Payment Method Hierarchy

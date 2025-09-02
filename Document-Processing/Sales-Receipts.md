@@ -8,13 +8,13 @@ Sales receipts follow a **build-and-print** pattern where you create a complete 
 
 ```mermaid
 graph TD
-    A[Create Receipt Object] → B[Add Items with VAT Codes]
-    B → C[Apply Discounts if needed]
-    C → D[Add Payment Methods]
-    D → E[Print Receipt]
-    E → F{Success?}
-    F →|Yes| G[Receipt Number Generated]
-    F →|No| H[Handle Error]
+    A[Create Receipt Object] --> B[Add Items with VAT Codes]
+    B --> C[Apply Discounts if needed]
+    C --> D[Add Payment Methods]
+    D --> E[Print Receipt]
+    E --> F{Success?}
+    F -->|Yes| G[Receipt Number Generated]
+    F -->|No| H[Handle Error]
     
     I[Customer Display] -.-> B
     I -.-> C

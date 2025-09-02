@@ -6,16 +6,16 @@ Returns and Storno operations handle **transaction corrections** and **customer 
 
 ```mermaid
 graph TD
-    A[Transaction Corrections] → B[Returns]
-    A → C[Storno]
+    A[Transaction Corrections] --> B[Returns]
+    A --> C[Storno]
     
-    B → D[Customer Returns Goods]
-    B → E[Merchandise Refunds]
-    B → F[Defective Products]
+    B --> D[Customer Returns Goods]
+    B --> E[Merchandise Refunds]
+    B --> F[Defective Products]
     
-    C → G[Document Cancellation]
-    C → H[Compliance Corrections]
-    C → I[Same-Day Corrections]
+    C --> G[Document Cancellation]
+    C --> H[Compliance Corrections]
+    C --> I[Same-Day Corrections]
 ```
 
 ### Key Differences

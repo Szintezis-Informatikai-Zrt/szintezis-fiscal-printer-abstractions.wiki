@@ -279,11 +279,11 @@ The fiscal printer automatically converts foreign currencies to local currency e
 **Conversion Flow:**
 ```mermaid
 graph LR
-    A[Foreign Payment] → B[Identify Currency]
-    B → C[Get Exchange Rate]
-    C → D[Calculate Local Equivalent]
-    D → E[Update Cash Drawer]
-    E → F[Generate Receipt]
+    A[Foreign Payment] --> B[Identify Currency]
+    B --> C[Get Exchange Rate]
+    C --> D[Calculate Local Equivalent]
+    D --> E[Update Cash Drawer]
+    E --> F[Generate Receipt]
     
     G[Rate Validation] -.-> C
     H[Rounding Rules] -.-> D

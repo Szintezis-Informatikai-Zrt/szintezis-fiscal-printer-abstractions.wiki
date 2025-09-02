@@ -8,19 +8,19 @@ System configuration controls multiple aspects of fiscal printer operation:
 
 ```mermaid
 graph TD
-    A[System Configuration] → B[Transaction Limits]
-    A → C[Operational Settings]
-    A → D[Compliance Parameters]
-    A → E[Performance Tuning]
+    A[System Configuration] --> B[Transaction Limits]
+    A --> C[Operational Settings]
+    A --> D[Compliance Parameters]
+    A --> E[Performance Tuning]
     
-    B → F[Receipt Limits]
-    B → G[Invoice Limits]
-    C → H[Timeout Settings]
-    C → I[Retry Policies]
-    D → J[Regulatory Compliance]
-    D → K[Audit Requirements]
-    E → L[Communication Optimization]
-    E → M[Resource Management]
+    B --> F[Receipt Limits]
+    B --> G[Invoice Limits]
+    C --> H[Timeout Settings]
+    C --> I[Retry Policies]
+    D --> J[Regulatory Compliance]
+    D --> K[Audit Requirements]
+    E --> L[Communication Optimization]
+    E --> M[Resource Management]
 ```
 
 ## Transaction Limits
