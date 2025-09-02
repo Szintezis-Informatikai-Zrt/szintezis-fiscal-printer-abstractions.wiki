@@ -90,7 +90,7 @@ public class FiscalOperationService
 
 ```mermaid
 graph TD
-    A[Application Startup] --> B[Context.Initialize()]
+    A[Application Startup] --> B[Context.Initialize]
     B --> C[Background Communication Setup]
     C --> D{Hardware Response?}
     D -->|Success| E[Status Refresh Loop]
