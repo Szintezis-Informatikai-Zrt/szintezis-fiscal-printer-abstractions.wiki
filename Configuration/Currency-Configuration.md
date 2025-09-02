@@ -8,20 +8,20 @@ Currency configuration enables seamless multi-currency operations with real-time
 
 ```mermaid
 graph TD
-    A[Currency Configuration] → B[Base Currency Setup]
-    A → C[Foreign Currency Config]
-    A → D[Exchange Rate Management]
+    A[Currency Configuration] --> B[Base Currency Setup]
+    A --> C[Foreign Currency Config]
+    A --> D[Exchange Rate Management]
     
-    B → E[Local Currency Settings]
-    B → F[Default Currency Rules]
+    B --> E[Local Currency Settings]
+    B --> F[Default Currency Rules]
     
-    C → G[Euro Configuration]
-    C → H[Custom Currencies]
-    C → I[Currency Mapping]
+    C --> G[Euro Configuration]
+    C --> H[Custom Currencies]
+    C --> I[Currency Mapping]
     
-    D → J[Rate Updates]
-    D → K[Conversion Logic]
-    D → L[Rate Validation]
+    D --> J[Rate Updates]
+    D --> K[Conversion Logic]
+    D --> L[Rate Validation]
 ```
 
 ### Supported Currency Types
