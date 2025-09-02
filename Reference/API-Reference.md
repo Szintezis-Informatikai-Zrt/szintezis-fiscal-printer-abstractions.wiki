@@ -1,6 +1,6 @@
 # API Reference
 
-Complete reference for the CronisNext Fiscal Printer Library interfaces, methods, models, and enums.
+Complete reference for the Celeste Fiscal Printer Library interfaces, methods, models, and enums.
 
 ## Core Interfaces
 
