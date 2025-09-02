@@ -8,24 +8,24 @@ The library uses a clear error hierarchy to categorize different types of failur
 
 ```mermaid
 graph TD
-    A[Error Base] → B[Hardware Errors]
-    A → C[Communication Errors]
-    A → D[Business Logic Errors]
-    A → E[Configuration Errors]
+    A[Error Base] --> B[Hardware Errors]
+    A --> C[Communication Errors]
+    A --> D[Business Logic Errors]
+    A --> E[Configuration Errors]
     
-    B → F[PrinterCoverOpenError]
-    B → G[PaperError]
-    B → H[PrintingMechanismError]
+    B --> F[PrinterCoverOpenError]
+    B --> G[PaperError]
+    B --> H[PrintingMechanismError]
     
-    C → I[CommunicationTimeoutError]
-    C → J[ConnectionRefusedError]
+    C --> I[CommunicationTimeoutError]
+    C --> J[ConnectionRefusedError]
     
-    D → K[ReceiptNumberError]
-    D → L[DrawerContentError]
-    D → M[InvalidTransactionError]
+    D --> K[ReceiptNumberError]
+    D --> L[DrawerContentError]
+    D --> M[InvalidTransactionError]
     
-    E → N[InvalidConfigurationError]
-    E → O[MissingSettingsError]
+    E --> N[InvalidConfigurationError]
+    E --> O[MissingSettingsError]
 ```
 
 ## Error Types
