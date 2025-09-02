@@ -1,6 +1,6 @@
 ﻿# Background Services
 
-The CronisNext Fiscal Printer Library provides **comprehensive background service capabilities** for **automated operations**, **continuous monitoring**, and **scheduled tasks** that ensure reliable fiscal printer operation without user intervention.
+The Celeste Fiscal Printer Library provides **comprehensive background service capabilities** for **automated operations**, **continuous monitoring**, and **scheduled tasks** that ensure reliable fiscal printer operation without user intervention.
 
 ## Background Services Architecture
 
