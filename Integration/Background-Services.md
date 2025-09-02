@@ -8,16 +8,16 @@ Background services integrate seamlessly with .NET hosting and dependency inject
 
 ```mermaid
 graph TD
-    A[Host Application] → B[Background Services]
+    A[Host Application] --> B[Background Services]
     B --> C[Fiscal Printer Monitoring]
     B --> D[Automated Operations]
     B --> E[Scheduled Tasks]
     
-    F[Health Monitoring] → G[Status Checks]
+    F[Health Monitoring] --> G[Status Checks]
     F --> H[Error Detection]
     F --> I[Recovery Actions]
     
-    J[Automation Engine] → K[Day Management]
+    J[Automation Engine] --> K[Day Management]
     J --> L[Report Generation]
     J --> M[Maintenance Tasks]
 ```
