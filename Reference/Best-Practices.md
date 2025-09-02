@@ -1,6 +1,6 @@
 ﻿# Best Practices
 
-This guide provides comprehensive best practices for implementing, deploying, and maintaining the CronisNext Fiscal Printer Library in production environments, ensuring optimal performance, security, and compliance.
+This guide provides comprehensive best practices for implementing, deploying, and maintaining the Celeste Fiscal Printer Library in production environments, ensuring optimal performance, security, and compliance.
 
 ## 🏗️ Architecture & Design
 
