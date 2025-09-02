@@ -86,7 +86,7 @@ Welcome to the comprehensive documentation for the Celeste Fiscal Printer Librar
 
 ## 🔄 Latest Updates
 
-This documentation covers the latest version of the CronisNext Fiscal Printer Library with support for:
+This documentation covers the latest version of the Celeste Fiscal Printer Library with support for:
 - .NET 9, .NET 8, and .NET Standard 2.0
 - FisCat printer hardware integration
 - Modern async/await patterns
@@ -95,4 +95,4 @@ This documentation covers the latest version of the CronisNext Fiscal Printer Li
 
 ---
 
-*Navigate to any section above to dive deeper into the CronisNext Fiscal Printer Library capabilities.*
+*Navigate to any section above to dive deeper into the Celeste Fiscal Printer Library capabilities.*
