@@ -1,6 +1,6 @@
 ﻿# Blazor Integration
 
-The CronisNext Fiscal Printer Library provides seamless integration with **Blazor Server and Blazor WebAssembly applications**, offering reactive UI components, real-time status updates, and comprehensive error handling for modern web-based point-of-sale systems.
+The Celeste Fiscal Printer Library provides seamless integration with **Blazor Server and Blazor WebAssembly applications**, offering reactive UI components, real-time status updates, and comprehensive error handling for modern web-based point-of-sale systems.
 
 ## Blazor Integration Architecture
 
