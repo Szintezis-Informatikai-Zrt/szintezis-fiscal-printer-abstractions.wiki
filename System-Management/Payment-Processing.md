@@ -1,878 +1,187 @@
 ﻿# Payment Processing
 
-The CronisNext Fiscal Printer Library provides **comprehensive payment processing** capabilities supporting **24 different payment methods**, **multi-currency transactions**, and **real-time cash drawer management** for robust point-of-sale operations.
+This page explains how payments are passed to the printer on each document type, and what the implementations do with them. The library does **not** validate, convert or balance payments itself. Payment lines are sent to the printer, and the printer's own firmware decides how to handle them (change, currency conversion, limits). The only payment-related logic in the library is described below.
 
-## Payment Processing Architecture
+For the list of payment methods (`PaidMode`) see [Payment Methods](Payment-Methods). For currencies see [Currency Handling](Currency-Handling) and [Currency Configuration](Currency-Configuration). For custom payment names see [Payment Configuration](Payment-Configuration).
 
-Payment processing follows a **tender-based approach** where each payment method is represented by a `Tender` object containing both the payment mode and amount:
+## Payment models
 
-```mermaid
-graph TD
-    A[Payment Request] --> B[Tender Collection]
-    B --> C[Payment Method Validation]
-    C --> D[Currency Conversion]
-    D --> E[Drawer Balance Update]
-    E --> F[Transaction Recording]
-    F --> G[Receipt Generation]
-    
-    H[Exchange Rates] -.-> D
-    I[Custom Payment Config] -.-> C
-    J[Cash Drawer State] -.-> E
-```
+| Model | Used by | Members |
+|---|---|---|
+| `Receipt.Payment` | `Receipt.Payments` | `required decimal Amount`, `PaidMode PaidMode` |
+| `Invoice.Payment` | `Invoice.Payments` | `required decimal Amount`, `PaidMode PaidMode` |
+| `Tender` | `ReturnReceipt.Tenders`, `StornoReceipt.Tenders`, `OtherPayIn/OtherPayOut.Tenders`, `PayInReceiptAsync`, `PayOutReceiptAsync`, `ReOpenDayAsync` | `PaidMode PaidMode`, `decimal Amount` |
 
-### Core Payment Components
+All are in namespace `CronisNext.FiscalPrinter.Models`. `PaidMode` (namespace `CronisNext.FiscalPrinter.Enums`) defaults to `LocalCash` (the first enum value).
 
-| Component | Purpose | Responsibility |
-|-----------|---------|----------------|
-| **Tender** | Payment representation | Amount and payment method |
-| **Payment Validator** | Validation logic | Method availability and limits |
-| **Currency Converter** | Multi-currency support | Real-time conversion |
-| **Drawer Manager** | Cash tracking | Balance updates and reconciliation |
+According to the XML documentation of `Receipt.Payment.Amount`, for a foreign-currency payment the amount is given in **foreign currency units**, and the printer converts it using its configured rate (`SetEuroRateAsync`, `SetCustomForeignCurrencyAsync`).
 
-## Payment Method Categories
+## Where payments go, per document
 
-The system supports **24 payment methods** organized into four distinct categories:
+| Document | Method | Payments taken from |
+|---|---|---|
+| Sales receipt | `PrintReceiptAsync(receipt, receiptNo, documentCanceled, ct)` | `receipt.Payments` |
+| Simplified invoice | `PrintInvoiceAsync(invoice, receiptNo, invoiceNo, documentCanceled, ct)` | `invoice.Payments` |
+| Return | `PrintReturnAsync(returnReceipt, receiptNo, ct)` | `returnReceipt.Tenders` (sent when the return is closed) |
+| Storno | `PrintStornoAsync(stornoReceipt, ct)` | `stornoReceipt.Tenders` |
+| Empties ticket | `PrintEmptiesTicketAsync(ticket, receiptNo, ct)` | no payment list. On eFP the refund is paid as `LocalCash` of `Math.Abs(ticket.TotalAmount)` |
+| Pay-in / pay-out | `PayInReceiptAsync`, `PayOutReceiptAsync`, `OtherPayInReceiptAsync`, `OtherPayOutReceiptAsync` | the tenders passed in |
+| Payment type change | `PrintChangePaymentReceiptCommandAsync(ChangePayment)` | `FromPayment` → `ToPayment`, `Amount` |
 
-### Core Payment Types (3 Methods)
-```csharp
-PaidMode.LocalCash          // "P"  - Local currency cash
-PaidMode.CreditCard         // "N"  - Credit/debit cards
-PaidMode.ForeignCash        // "F0" - Euro currency
-```
+On sales receipts and invoices the payment lines are sent **after the subtotal**, one command per entry, in list order. If a payment line is rejected, the open receipt is cancelled on the printer and the call fails with the printer's errors.
 
-### Foreign Currencies (5 Custom)
-```csharp
-PaidMode.CustomForeignCurrency01  // "F1" - Custom currency 1 (e.g., USD)
-PaidMode.CustomForeignCurrency02  // "F2" - Custom currency 2 (e.g., GBP)
-PaidMode.CustomForeignCurrency03  // "F3" - Custom currency 3 (e.g., CHF)
-PaidMode.CustomForeignCurrency04  // "F4" - Custom currency 4 (e.g., JPY)
-PaidMode.CustomForeignCurrency05  // "F5" - Custom currency 5 (e.g., CAD)
-```
-
-### Other Payment Methods (8 Predefined)
-```csharp
-PaidMode.OtherPayment01     // "O1" - Vouchers, gift cards
-PaidMode.OtherPayment02     // "O2" - Loyalty points
-PaidMode.OtherPayment03     // "O3" - Store credit
-PaidMode.OtherPayment04     // "O4" - Corporate accounts
-// ... up to OtherPayment08
-```
-
-### Custom Payment Methods (8 Configurable)
-```csharp
-PaidMode.CustomPayment01    // "U1" - First custom (must be "AFR")
-PaidMode.CustomPayment02    // "U2" - Second custom (e.g., "Bank Transfer")
-PaidMode.CustomPayment03    // "U3" - Third custom (e.g., "Mobile Pay")
-// ... up to CustomPayment08
-```
-
-## Payment Processing Service
-
-### Core Payment Processor
+## Example: mixed payment on a receipt
 
 ```csharp
-public class PaymentProcessor
-{
-    private readonly IFiscalPrinterService _fiscalPrinter;
-    private readonly ICurrencyService _currencyService;
-    private readonly IPaymentValidator _paymentValidator;
-    private readonly ILogger<PaymentProcessor> _logger;
+using CronisNext.FiscalPrinter.Enums;
+using CronisNext.FiscalPrinter.Models;
 
-    public async Task<Result<PaymentResult>> ProcessPaymentAsync(
-        List<PaymentInfo> paymentMethods,
-        decimal totalAmount,
-        CancellationToken cancellationToken)
-    {
-        try
+var receipt = new Receipt
+{
+    Barcode = "R-000123",
+    TotalAmount = 2500m,
+    Items =
+    [
+        new Receipt.Item
         {
-            _logger.LogInformation("Processing payment: Amount={Amount}, Methods={MethodCount}", 
-                totalAmount, paymentMethods.Count);
+            ShortName = "Coffee beans 500g",
+            SalesUnitTypeCode = "db",
+            Quantity = 1,
+            GrossPrice = 2500m,
+            GrossValue = 2500m,
+            VatCode = "C",          // VAT letter as configured in the printer
+        },
+    ],
+    Payments =
+    [
+        new Receipt.Payment { PaidMode = PaidMode.CreditCard, Amount = 2000m },
+        new Receipt.Payment { PaidMode = PaidMode.LocalCash,  Amount = 500m },
+    ],
+};
 
-            // Step 1: Convert payment info to tenders
-            var tenders = new List<Tender>();
-            var totalPaidLocal = 0m;
+var open = await printer.PrintReceiptOpenAsync(receiptNo: null, cancellationToken: ct);
+if (open.IsFailed) return;
 
-            foreach (var payment in paymentMethods)
-            {
-                // Validate payment method
-                var validationResult = await _paymentValidator.ValidatePaymentMethodAsync(
-                    payment.PaymentMethod, payment.Amount, cancellationToken);
-                if (validationResult.IsFailed)
-                {
-                    return Result.Fail($"Payment validation failed: {validationResult.Errors}");
-                }
-
-                // Convert foreign currencies to local equivalent for verification
-                var localEquivalent = await _currencyService.ConvertToLocalCurrencyAsync(
-                    payment.Amount, payment.PaymentMethod, cancellationToken);
-                if (localEquivalent.IsFailed)
-                {
-                    return Result.Fail($"Currency conversion failed: {localEquivalent.Errors}");
-                }
-
-                totalPaidLocal += localEquivalent.Value;
-                tenders.Add(new Tender
-                {
-                    PaidMode = payment.PaymentMethod,
-                    Amount = payment.Amount
-                });
-            }
-
-            // Step 2: Verify total matches expected amount
-            if (Math.Abs(totalPaidLocal - totalAmount) > 0.01m)
-            {
-                return Result.Fail($"Payment total mismatch: Expected {totalAmount:N2}, Got {totalPaidLocal:N2}");
-            }
-
-            // Step 3: Calculate change if overpaid
-            var changeAmount = Math.Max(0, totalPaidLocal - totalAmount);
-
-            var result = new PaymentResult
-            {
-                Tenders = tenders,
-                TotalAmount = totalPaidLocal,
-                ChangeAmount = changeAmount,
-                IsExactPayment = Math.Abs(changeAmount) < 0.01m,
-                ProcessedAt = DateTime.UtcNow
-            };
-
-            _logger.LogInformation("Payment processed successfully: Total={Total}, Change={Change}", 
-                totalPaidLocal, changeAmount);
-
-            return Result.Ok(result);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Exception during payment processing");
-            return Result.Fail($"Payment processing failed: {ex.Message}");
-        }
-    }
-}
-
-public class PaymentInfo
+var printed = await printer.PrintReceiptAsync(receipt, open.Value.DocumentNumber, cancellationToken: ct);
+if (printed.IsFailed)
 {
-    public decimal Amount { get; set; }
-    public PaidMode PaymentMethod { get; set; }
-    public string? Description { get; set; }
-}
-
-public class PaymentResult
-{
-    public List<Tender> Tenders { get; set; } = new();
-    public decimal TotalAmount { get; set; }
-    public decimal ChangeAmount { get; set; }
-    public bool IsExactPayment { get; set; }
-    public DateTime ProcessedAt { get; set; }
-    public List<CurrencyConversionDetail> CurrencyConversions { get; set; } = new();
+    // Handle errors; see Error-Handling
 }
 ```
 
-## Payment Validation
+See [Sales Receipts](Sales-Receipts) for the full open/print/retry flow.
 
-### Comprehensive Payment Validation
+## Overpayment and change
+
+The library does **not** calculate change. It sends the payment lines exactly as given. Whether an overpayment is accepted, and how change is printed, is up to the printer firmware. Show the change to the customer with `DisplayPaymentBackAsync` (see [Customer Display](Customer-Display)). You calculate that value in your application.
+
+## Totals check and Rounding
+
+`Receipt`, `Invoice` and `ReturnReceipt` have a `decimal Rounding` property. Your application calculates it. A typical POS computes it as *payments total − gross total − change* (cash rounding difference). What the implementations do with it:
+
+| | Legacy Aee | eFP |
+|---|---|---|
+| `Rounding < 0` and the **last** payment/tender is not a cash mode | Appends a `LocalCash` payment of `0` before sending the payments (receipts, invoices, returns) | `Rounding` is ignored |
+| Subtotal check | After the items, the printer subtotal must equal `TotalAmount` (absolute value for returns). Otherwise the receipt is cancelled and the call fails with `SubTotalMismatchError(expected, actual)` | No check |
+
+On the legacy implementation the cash modes are `LocalCash`, `ForeignCash` and `CustomForeignCurrency01`–`05`. For receipts and invoices, the zero cash payment is added to the **`Payments` list of the object you passed in**. Keep this in mind if you reuse the same object for a retry.
+
+## Foreign currency payments
+
+Use `PaidMode.ForeignCash` (Euro, code `F0`) or `PaidMode.CustomForeignCurrency01`–`05` (`F1`–`F5`). The rates and names must be configured on the printer while the fiscal day is closed (see [Currency Configuration](Currency-Configuration)).
 
 ```csharp
-public class PaymentValidator : IPaymentValidator
-{
-    private readonly IFiscalPrinterService _fiscalPrinter;
-    private readonly ILogger<PaymentValidator> _logger;
-
-    public async Task<Result> ValidatePaymentMethodAsync(
-        PaidMode paymentMode,
-        decimal amount,
-        CancellationToken cancellationToken)
-    {
-        try
-        {
-            // Basic amount validation
-            if (amount <= 0)
-            {
-                return Result.Fail("Payment amount must be positive");
-            }
-
-            // Check payment method availability
-            switch (paymentMode)
-            {
-                case PaidMode.LocalCash:
-                    return ValidateLocalCashPayment(amount);
-
-                case PaidMode.ForeignCash:
-                    return await ValidateForeignCashPaymentAsync(cancellationToken);
-
-                case var mode when mode >= PaidMode.CustomPayment01 && mode <= PaidMode.CustomPayment08:
-                    return await ValidateCustomPaymentAsync(mode, cancellationToken);
-
-                case var mode when mode >= PaidMode.CustomForeignCurrency01 && mode <= PaidMode.CustomForeignCurrency05:
-                    return await ValidateCustomCurrencyAsync(mode, cancellationToken);
-
-                case PaidMode.CreditCard:
-                    return ValidateElectronicPayment(amount);
-
-                default:
-                    return Result.Ok(); // Other payment methods are generally valid
-            }
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Exception during payment validation for {PaymentMode}", paymentMode);
-            return Result.Fail($"Payment validation exception: {ex.Message}");
-        }
-    }
-
-    private Result ValidateLocalCashPayment(decimal amount)
-    {
-        // Check for reasonable cash amount limits
-        if (amount > 1000000m) // 1 million limit
-        {
-            return Result.Fail("Cash amount exceeds maximum limit of 1,000,000");
-        }
-
-        return Result.Ok();
-    }
-
-    private async Task<Result> ValidateForeignCashPaymentAsync(CancellationToken cancellationToken)
-    {
-        // Verify Euro exchange rate is configured
-        var euroRateResult = await _fiscalPrinter.ReadEuroRateAsync(cancellationToken);
-        if (euroRateResult.IsFailed || euroRateResult.Value <= 0)
-        {
-            return Result.Fail("Euro exchange rate not configured");
-        }
-
-        return Result.Ok();
-    }
-
-    private async Task<Result> ValidateCustomPaymentAsync(
-        PaidMode paymentMode,
-        CancellationToken cancellationToken)
-    {
-        // Check if custom payment method is configured
-        var customPaymentsResult = await _fiscalPrinter.ReadCustomPaymentNameAsync(cancellationToken);
-        if (customPaymentsResult.IsFailed)
-        {
-            return Result.Fail("Unable to verify custom payment configuration");
-        }
-
-        var paymentIndex = (int)paymentMode - (int)PaidMode.CustomPayment01;
-        if (paymentIndex >= customPaymentsResult.Value.Count)
-        {
-            return Result.Fail($"Custom payment method {paymentMode} not configured");
-        }
-
-        return Result.Ok();
-    }
-
-    private async Task<Result> ValidateCustomCurrencyAsync(
-        PaidMode paymentMode,
-        CancellationToken cancellationToken)
-    {
-        // Check if custom currency is configured
-        var customCurrenciesResult = await _fiscalPrinter.ReadCustomForeignCurrencyAsync(cancellationToken);
-        if (customCurrenciesResult.IsFailed)
-        {
-            return Result.Fail("Unable to verify custom currency configuration");
-        }
-
-        var currencyIndex = (int)paymentMode - (int)PaidMode.CustomForeignCurrency01;
-        if (currencyIndex >= customCurrenciesResult.Value.Count)
-        {
-            return Result.Fail($"Custom currency {paymentMode} not configured");
-        }
-
-        return Result.Ok();
-    }
-
-    private Result ValidateElectronicPayment(decimal amount)
-    {
-        // Electronic payments typically have higher limits
-        if (amount > 10000000m) // 10 million limit
-        {
-            return Result.Fail("Electronic payment amount exceeds maximum limit");
-        }
-
-        return Result.Ok();
-    }
-}
+Payments =
+[
+    new Receipt.Payment { PaidMode = PaidMode.ForeignCash, Amount = 5m },    // 5 EUR
+    new Receipt.Payment { PaidMode = PaidMode.LocalCash,   Amount = 520m },  // remainder in HUF
+],
 ```
 
-## Multi-Currency Processing
+The library does not convert amounts. Calculate the remaining HUF amount from the rate you configured on the printer.
 
-### Currency Conversion Service
+## Custom and other payments
+
+- `PaidMode.OtherPayment01`–`08` (`O1`–`O8`) and `PaidMode.CustomPayment01`–`08` (`U1`–`U8`) are passed through like any other mode.
+- Custom payment slot `U1` (`CustomPayment01`) is reserved for `"AFR"`. Configurable names go into `U2`–`U8`. `GetMaxCustomPaymentCount()` returns `7` in both implementations.
+- Write names with `WriteCustomPaymentNameAsync` / `SetPropertiesAsync` and read them back with `ReadCustomPaymentNameAsync`. Validation differs per implementation; see [Payment Configuration](Payment-Configuration).
+
+## Returns and storno
+
+Returns and storno use `Tender` lists. On both implementations the tenders are sent with the closing of the document (on the legacy implementation the storno tenders are sent when the storno is opened).
 
 ```csharp
-public class CurrencyService : ICurrencyService
+var returnReceipt = new ReturnReceipt
 {
-    private readonly IFiscalPrinterService _fiscalPrinter;
-    private readonly IMemoryCache _cache;
-    private readonly ILogger<CurrencyService> _logger;
-
-    public async Task<Result<decimal>> ConvertToLocalCurrencyAsync(
-        decimal amount,
-        PaidMode paymentMode,
-        CancellationToken cancellationToken)
-    {
-        try
+    TotalAmount = 2500m,
+    ReturnReason = "Faulty goods",
+    Customer = new Customer(),
+    Items =
+    [
+        new ReturnReceipt.Item
         {
-            switch (paymentMode)
-            {
-                case PaidMode.LocalCash:
-                case PaidMode.CreditCard:
-                    return Result.Ok(amount); // Already local currency
+            ShortName = "Coffee beans 500g",
+            SalesUnitTypeCode = "db",
+            Quantity = 1,
+            GrossPrice = 2500m,
+            ProductCode = "1001",
+            VatCode = "C",
+        },
+    ],
+    Tenders = [new Tender { PaidMode = PaidMode.LocalCash, Amount = 2500m }],
+};
 
-                case PaidMode.ForeignCash:
-                    return await ConvertEuroToLocalAsync(amount, cancellationToken);
+var opened = await printer.PrintReturnOpenAsync(receiptNo: null, returnReceipt, ct);
+if (opened.IsFailed) return;
 
-                case var mode when mode >= PaidMode.CustomForeignCurrency01 && mode <= PaidMode.CustomForeignCurrency05:
-                    return await ConvertCustomCurrencyToLocalAsync(amount, mode, cancellationToken);
-
-                default:
-                    return Result.Ok(amount); // Assume local currency for other methods
-            }
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Exception during currency conversion");
-            return Result.Fail($"Currency conversion failed: {ex.Message}");
-        }
-    }
-
-    private async Task<Result<decimal>> ConvertEuroToLocalAsync(
-        decimal euroAmount,
-        CancellationToken cancellationToken)
-    {
-        // Try to get rate from cache first
-        var cacheKey = "euro_exchange_rate";
-        if (_cache.TryGetValue(cacheKey, out decimal cachedRate) && cachedRate > 0)
-        {
-            return Result.Ok(euroAmount * cachedRate);
-        }
-
-        // Get rate from fiscal printer
-        var euroRateResult = await _fiscalPrinter.ReadEuroRateAsync(cancellationToken);
-        if (euroRateResult.IsFailed)
-        {
-            return Result.Fail("Euro exchange rate not available");
-        }
-
-        // Cache the rate for 5 minutes
-        _cache.Set(cacheKey, euroRateResult.Value, TimeSpan.FromMinutes(5));
-
-        return Result.Ok(euroAmount * euroRateResult.Value);
-    }
-
-    private async Task<Result<decimal>> ConvertCustomCurrencyToLocalAsync(
-        decimal amount,
-        PaidMode paymentMode,
-        CancellationToken cancellationToken)
-    {
-        var currencyIndex = (int)paymentMode - (int)PaidMode.CustomForeignCurrency01;
-        var cacheKey = $"custom_currency_{currencyIndex}";
-
-        // Try cache first
-        if (_cache.TryGetValue(cacheKey, out Currency cachedCurrency) && cachedCurrency.ExchangeRate > 0)
-        {
-            return Result.Ok(amount * cachedCurrency.ExchangeRate);
-        }
-
-        // Get currencies from fiscal printer
-        var customCurrenciesResult = await _fiscalPrinter.ReadCustomForeignCurrencyAsync(cancellationToken);
-        if (customCurrenciesResult.IsFailed)
-        {
-            return Result.Fail("Custom currencies not available");
-        }
-
-        if (currencyIndex >= customCurrenciesResult.Value.Count)
-        {
-            return Result.Fail($"Custom currency index {currencyIndex} not configured");
-        }
-
-        var currency = customCurrenciesResult.Value[currencyIndex];
-        
-        // Cache the currency info for 5 minutes
-        _cache.Set(cacheKey, currency, TimeSpan.FromMinutes(5));
-
-        return Result.Ok(amount * currency.ExchangeRate);
-    }
-}
+// The tenders are sent when the return is closed
+var result = await printer.PrintReturnAsync(returnReceipt, opened.Value.DocumentNumber, ct);
 ```
 
-## Change Calculation
+See [Returns and Storno](Returns-and-Storno) for the referenced/unreferenced variants and the storno model.
 
-### Advanced Change Calculator
+## Card payments when opening the day
+
+`PayInReceiptAsync(tenders, note)` checks whether the fiscal day is open. If it is **closed**, both implementations open the day instead of printing a pay-in:
+
+1. Non-card tenders are grouped by `PaidMode` (amounts summed) and used as the opening amounts. If there are none, a `LocalCash` amount of `0` is used.
+2. The day is opened with those amounts.
+3. If there were `CreditCard` tenders, they are then paid in with a separate pay-in.
+
+The returned `string` is the data the printer returned for the opening (or for the card pay-in on eFP when card tenders were present).
 
 ```csharp
-public class ChangeCalculator
-{
-    private readonly ICurrencyService _currencyService;
-    private readonly ILogger<ChangeCalculator> _logger;
-
-    public async Task<Result<ChangeCalculationResult>> CalculateChangeAsync(
-        List<PaymentInfo> payments,
-        decimal totalDue,
-        CancellationToken cancellationToken)
-    {
-        try
-        {
-            var result = new ChangeCalculationResult
-            {
-                TotalDue = totalDue,
-                Payments = new List<PaymentDetail>()
-            };
-
-            var totalPaidLocal = 0m;
-
-            foreach (var payment in payments)
-            {
-                var localAmountResult = await _currencyService.ConvertToLocalCurrencyAsync(
-                    payment.Amount, payment.PaymentMethod, cancellationToken);
-                if (localAmountResult.IsFailed)
-                {
-                    return Result.Fail(localAmountResult.Errors);
-                }
-
-                var localAmount = localAmountResult.Value;
-                totalPaidLocal += localAmount;
-
-                var paymentDetail = new PaymentDetail
-                {
-                    PaymentMethod = payment.PaymentMethod,
-                    OriginalAmount = payment.Amount,
-                    LocalAmount = localAmount,
-                    Description = payment.Description ?? GetPaymentMethodDescription(payment.PaymentMethod)
-                };
-
-                // Track foreign currency details for receipt printing
-                if (payment.PaymentMethod == PaidMode.ForeignCash || 
-                    (payment.PaymentMethod >= PaidMode.CustomForeignCurrency01 && 
-                     payment.PaymentMethod <= PaidMode.CustomForeignCurrency05))
-                {
-                    paymentDetail.IsForeignCurrency = true;
-                    paymentDetail.ExchangeRate = localAmount / payment.Amount;
-                }
-
-                result.Payments.Add(paymentDetail);
-            }
-
-            result.TotalPaidLocal = totalPaidLocal;
-            result.ChangeAmount = Math.Max(0, totalPaidLocal - totalDue);
-            result.IsExactPayment = Math.Abs(totalPaidLocal - totalDue) < 0.01m;
-            result.IsOverpayment = totalPaidLocal > totalDue;
-            result.IsUnderpayment = totalPaidLocal < totalDue;
-
-            return Result.Ok(result);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Exception during change calculation");
-            return Result.Fail($"Change calculation failed: {ex.Message}");
-        }
-    }
-
-    private string GetPaymentMethodDescription(PaidMode paymentMethod)
-    {
-        return paymentMethod switch
-        {
-            PaidMode.LocalCash => "Cash",
-            PaidMode.CreditCard => "Credit Card",
-            PaidMode.ForeignCash => "Euro Cash",
-            _ => paymentMethod.ToString()
-        };
-    }
-}
-
-public class ChangeCalculationResult
-{
-    public decimal TotalDue { get; set; }
-    public decimal TotalPaidLocal { get; set; }
-    public decimal ChangeAmount { get; set; }
-    public bool IsExactPayment { get; set; }
-    public bool IsOverpayment { get; set; }
-    public bool IsUnderpayment { get; set; }
-    public List<PaymentDetail> Payments { get; set; } = new();
-}
-
-public class PaymentDetail
-{
-    public PaidMode PaymentMethod { get; set; }
-    public decimal OriginalAmount { get; set; }
-    public decimal LocalAmount { get; set; }
-    public string Description { get; set; } = "";
-    public bool IsForeignCurrency { get; set; }
-    public decimal ExchangeRate { get; set; } = 1.0m;
-}
+var opened = await printer.PayInReceiptAsync(
+[
+    new Tender { PaidMode = PaidMode.LocalCash,  Amount = 20000m },
+    new Tender { PaidMode = PaidMode.CreditCard, Amount = 0m },
+], note: null, ct);
 ```
 
-## Split Payment Scenarios
+`ReOpenDayAsync(tenders)` behaves differently:
 
-### Complex Payment Processing
+- **Legacy Aee:** fails with `DayClosedError` if the day is not open. Otherwise it prints the Z report (`PrintCloseDayAsync`) and opens the day again, using the same card/non-card split as above.
+- **eFP:** sends the printer's open-fiscal-day command with the tenders exactly as given (no grouping, no card split).
 
-```csharp
-public class SplitPaymentProcessor
-{
-    private readonly PaymentProcessor _paymentProcessor;
-    private readonly ChangeCalculator _changeCalculator;
-    private readonly ILogger<SplitPaymentProcessor> _logger;
+See [Cash Operations](Cash-Operations) for pay-in/pay-out and payment type changes.
 
-    public async Task<Result<SplitPaymentResult>> ProcessSplitPaymentAsync(
-        decimal totalAmount,
-        List<PaymentInfo> paymentMethods,
-        CancellationToken cancellationToken)
-    {
-        try
-        {
-            _logger.LogInformation("Processing split payment: Amount={Amount}, Methods={Count}", 
-                totalAmount, paymentMethods.Count);
+## Implementation notes
 
-            // Step 1: Calculate change and validate payments
-            var changeResult = await _changeCalculator.CalculateChangeAsync(
-                paymentMethods, totalAmount, cancellationToken);
-            if (changeResult.IsFailed)
-            {
-                return Result.Fail(changeResult.Errors);
-            }
+| | Legacy Aee | eFP |
+|---|---|---|
+| `Rounding` | used (zero cash payment rule) | ignored |
+| Subtotal vs `TotalAmount` check | yes, `SubTotalMismatchError` | no |
+| Failure while sending payments | receipt cancelled, error returned | receipt cancelled, error returned |
+| Day closed on `PayInReceiptAsync` | opens day, card tenders paid in separately | same |
+| `ReOpenDayAsync` | Z report + open day | open-day command only |
+| Pay-in / pay-out output | paper | `EfpPrinterOptions.PaymentMovementReceiptOutputType` |
 
-            var changeCalculation = changeResult.Value;
+## Related pages
 
-            // Step 2: Handle underpayment
-            if (changeCalculation.IsUnderpayment)
-            {
-                var shortfall = totalAmount - changeCalculation.TotalPaidLocal;
-                return Result.Fail($"Insufficient payment. Shortfall: {shortfall:N2}");
-            }
-
-            // Step 3: Process payment
-            var paymentResult = await _paymentProcessor.ProcessPaymentAsync(
-                paymentMethods, totalAmount, cancellationToken);
-            if (paymentResult.IsFailed)
-            {
-                return Result.Fail(paymentResult.Errors);
-            }
-
-            // Step 4: Create split payment result
-            var result = new SplitPaymentResult
-            {
-                TotalAmount = totalAmount,
-                PaymentBreakdown = changeCalculation.Payments,
-                ChangeAmount = changeCalculation.ChangeAmount,
-                TotalPaid = changeCalculation.TotalPaidLocal,
-                Tenders = paymentResult.Value.Tenders,
-                ProcessedAt = DateTime.UtcNow
-            };
-
-            // Step 5: Generate payment summary for receipt
-            result.PaymentSummary = GeneratePaymentSummary(changeCalculation.Payments);
-
-            _logger.LogInformation("Split payment processed successfully: Methods={Count}, Change={Change}", 
-                paymentMethods.Count, changeCalculation.ChangeAmount);
-
-            return Result.Ok(result);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Exception during split payment processing");
-            return Result.Fail($"Split payment processing failed: {ex.Message}");
-        }
-    }
-
-    private string GeneratePaymentSummary(List<PaymentDetail> payments)
-    {
-        var summary = new List<string>();
-        
-        foreach (var payment in payments)
-        {
-            if (payment.IsForeignCurrency)
-            {
-                summary.Add($"{payment.Description}: {payment.OriginalAmount:N2} " +
-                           $"(= {payment.LocalAmount:N2} local, rate: {payment.ExchangeRate:N4})");
-            }
-            else
-            {
-                summary.Add($"{payment.Description}: {payment.LocalAmount:N2}");
-            }
-        }
-
-        return string.Join(", ", summary);
-    }
-}
-
-public class SplitPaymentResult
-{
-    public decimal TotalAmount { get; set; }
-    public decimal TotalPaid { get; set; }
-    public decimal ChangeAmount { get; set; }
-    public List<PaymentDetail> PaymentBreakdown { get; set; } = new();
-    public List<Tender> Tenders { get; set; } = new();
-    public string PaymentSummary { get; set; } = "";
-    public DateTime ProcessedAt { get; set; }
-}
-```
-
-## Integration Examples
-
-### Blazor Payment Component
-
-```razor
-@* PaymentProcessingComponent.razor *@
-@inject PaymentProcessor PaymentProcessor
-@inject NotificationService NotificationService
-
-<div class="payment-processing">
-    <div class="card">
-        <div class="card-header">
-            <h5>Payment Processing</h5>
-            <span class="badge badge-info">Total: @TotalAmount.ToString("N2")</span>
-        </div>
-        <div class="card-body">
-            <!-- Payment Methods -->
-            <div class="payment-methods mb-3">
-                <h6>Payment Methods</h6>
-                @foreach (var payment in PaymentMethods.Select((p, i) => new { Payment = p, Index = i }))
-                {
-                    <div class="payment-method-row mb-2">
-                        <div class="row">
-                            <div class="col-md-4">
-                                <select class="form-control" @bind="payment.Payment.PaymentMethod">
-                                    <option value="@PaidMode.LocalCash">Cash</option>
-                                    <option value="@PaidMode.CreditCard">Credit Card</option>
-                                    <option value="@PaidMode.ForeignCash">Euro</option>
-                                    <option value="@PaidMode.CustomPayment02">Bank Transfer</option>
-                                </select>
-                            </div>
-                            <div class="col-md-4">
-                                <input type="number" class="form-control" @bind="payment.Payment.Amount" 
-                                       placeholder="Amount" step="0.01" />
-                            </div>
-                            <div class="col-md-3">
-                                <input type="text" class="form-control" @bind="payment.Payment.Description" 
-                                       placeholder="Description" />
-                            </div>
-                            <div class="col-md-1">
-                                <button class="btn btn-outline-danger btn-sm" 
-                                        @onclick="() => RemovePaymentMethod(payment.Index)">
-                                    <i class="fas fa-trash"></i>
-                                </button>
-                            </div>
-                        </div>
-                    </div>
-                }
-                
-                <button class="btn btn-outline-primary btn-sm" @onclick="AddPaymentMethod">
-                    <i class="fas fa-plus"></i> Add Payment Method
-                </button>
-            </div>
-
-            <!-- Payment Summary -->
-            @if (PaymentMethods.Any())
-            {
-                <div class="payment-summary mb-3">
-                    <div class="row">
-                        <div class="col-md-6">
-                            <strong>Total Paid: @PaymentMethods.Sum(p => p.Amount).ToString("N2")</strong>
-                        </div>
-                        <div class="col-md-6">
-                            @{
-                                var totalPaid = PaymentMethods.Sum(p => p.Amount);
-                                var change = Math.Max(0, totalPaid - TotalAmount);
-                            }
-                            <strong>Change: @change.ToString("N2")</strong>
-                        </div>
-                    </div>
-                </div>
-            }
-
-            <!-- Process Payment Button -->
-            <div class="text-center">
-                <button class="btn btn-success" @onclick="ProcessPaymentAsync" 
-                        disabled="@(IsProcessing || !PaymentMethods.Any())">
-                    @if (IsProcessing)
-                    {
-                        <i class="fas fa-spinner fa-spin"></i> Processing...
-                    }
-                    else
-                    {
-                        <i class="fas fa-credit-card"></i> Process Payment
-                    }
-                </button>
-            </div>
-        </div>
-    </div>
-</div>
-
-@code {
-    [Parameter] public decimal TotalAmount { get; set; }
-    [Parameter] public EventCallback<SplitPaymentResult> OnPaymentProcessed { get; set; }
-
-    private List<PaymentInfo> PaymentMethods { get; set; } = new();
-    private bool IsProcessing { get; set; }
-
-    protected override void OnInitialized()
-    {
-        // Start with one payment method
-        AddPaymentMethod();
-    }
-
-    private void AddPaymentMethod()
-    {
-        PaymentMethods.Add(new PaymentInfo 
-        { 
-            PaymentMethod = PaidMode.LocalCash,
-            Amount = PaymentMethods.Any() ? 0 : TotalAmount
-        });
-    }
-
-    private void RemovePaymentMethod(int index)
-    {
-        if (PaymentMethods.Count > 1)
-        {
-            PaymentMethods.RemoveAt(index);
-        }
-    }
-
-    private async Task ProcessPaymentAsync()
-    {
-        if (!PaymentMethods.Any(p => p.Amount > 0))
-        {
-            await NotificationService.ShowErrorAsync("Please enter payment amounts");
-            return;
-        }
-
-        IsProcessing = true;
-        try
-        {
-            var result = await PaymentProcessor.ProcessPaymentAsync(
-                PaymentMethods, TotalAmount, CancellationToken.None);
-
-            if (result.IsSuccess)
-            {
-                await NotificationService.ShowSuccessAsync("Payment processed successfully");
-                
-                if (OnPaymentProcessed.HasDelegate)
-                {
-                    var splitResult = new SplitPaymentResult
-                    {
-                        TotalAmount = TotalAmount,
-                        TotalPaid = result.Value.TotalAmount,
-                        ChangeAmount = result.Value.ChangeAmount,
-                        Tenders = result.Value.Tenders,
-                        ProcessedAt = result.Value.ProcessedAt
-                    };
-                    await OnPaymentProcessed.InvokeAsync(splitResult);
-                }
-            }
-            else
-            {
-                await NotificationService.ShowErrorAsync(
-                    $"Payment processing failed: {string.Join(", ", result.Errors)}");
-            }
-        }
-        finally
-        {
-            IsProcessing = false;
-        }
-    }
-}
-```
-
-## Error Handling and Recovery
-
-### Payment Error Handling
-
-```csharp
-public class PaymentErrorHandler
-{
-    public async Task<Result<PaymentResult>> HandlePaymentWithRetryAsync(
-        List<PaymentInfo> payments,
-        decimal totalAmount,
-        int maxRetries = 3,
-        CancellationToken cancellationToken = default)
-    {
-        var attempt = 0;
-        var lastError = "";
-
-        while (attempt < maxRetries)
-        {
-            attempt++;
-            
-            try
-            {
-                var result = await _paymentProcessor.ProcessPaymentAsync(
-                    payments, totalAmount, cancellationToken);
-
-                if (result.IsSuccess)
-                {
-                    return result;
-                }
-
-                // Check for retryable errors
-                if (IsRetryableError(result))
-                {
-                    lastError = string.Join(", ", result.Errors);
-                    await Task.Delay(TimeSpan.FromSeconds(1 * attempt), cancellationToken);
-                    continue;
-                }
-
-                // Non-retryable error
-                return result;
-            }
-            catch (Exception ex) when (IsRetryableException(ex))
-            {
-                lastError = ex.Message;
-                if (attempt >= maxRetries)
-                {
-                    return Result.Fail($"Payment processing failed after {maxRetries} attempts: {lastError}");
-                }
-                
-                await Task.Delay(TimeSpan.FromSeconds(2 * attempt), cancellationToken);
-            }
-        }
-
-        return Result.Fail($"Payment processing failed after {maxRetries} attempts: {lastError}");
-    }
-
-    private bool IsRetryableError(Result result)
-    {
-        return result.HasError<CommunicationTimeoutError>() ||
-               result.HasError<ConnectionRefusedError>();
-    }
-
-    private bool IsRetryableException(Exception ex)
-    {
-        return ex is HttpRequestException ||
-               ex is TaskCanceledException ||
-               ex is SocketException;
-    }
-}
-```
-
-## Best Practices
-
-### Payment Processing
-
-1. **Validation First**: Always validate payment methods before processing
-2. **Currency Conversion**: Handle multi-currency transactions correctly
-3. **Change Calculation**: Implement accurate change calculation logic
-4. **Error Handling**: Provide clear error messages and recovery options
-5. **Audit Trail**: Log all payment operations for compliance
-
-### Performance Optimization
-
-1. **Caching**: Cache exchange rates and payment configurations
-2. **Async Operations**: Use async/await throughout
-3. **Batching**: Group related operations when possible
-4. **Validation**: Pre-validate to avoid printer errors
-5. **Connection Pooling**: Reuse HTTP connections
-
-### Security Considerations
-
-1. **Data Validation**: Validate all payment data
-2. **Amount Precision**: Handle decimal precision correctly
-3. **Audit Logging**: Log sensitive operations securely
-4. **Access Control**: Restrict payment processing permissions
-5. **Transaction Integrity**: Ensure atomic operations
-
-## Related Topics
-
-- **[Payment Methods](Payment-Methods)** - Complete payment method configuration
-- **[Currency Handling](Currency-Handling)** - Multi-currency support and exchange rates
-- **[Sales Receipts](Sales-Receipts)** - Using payments in receipt transactions
-- **[Error Handling](Error-Handling)** - Comprehensive error management
+- [Payment Methods](Payment-Methods)
+- [Currency Handling](Currency-Handling)
+- [Payment Configuration](Payment-Configuration)
+- [Sales Receipts](Sales-Receipts)
+- [Business Invoices](Business-Invoices)
+- [Returns and Storno](Returns-and-Storno)
+- [Cash Operations](Cash-Operations)

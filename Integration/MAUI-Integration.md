@@ -1,1128 +1,253 @@
 ﻿# MAUI Integration
 
-The CronisNext Fiscal Printer Library provides **seamless integration** with **.NET MAUI applications**, enabling cross-platform point-of-sale functionality across **Windows, Android, iOS, and macOS** with consistent APIs and platform-specific optimizations.
+This page shows how to use the fiscal printer packages in a .NET MAUI app (including Blazor Hybrid): registration in `MauiProgram`, choosing the implementation from configuration, an Android initialization plugin, UI updates on the main thread and initialization at startup.
 
-## MAUI Integration Architecture
+There is **no MAUI-specific API** in the packages. You use the same `AddFisCatPrinter` / `AddEfpPrinter` registration as everywhere else; platform specifics are application code. Types such as `PrinterEventNotifier`, `MyUsbPrinterDriver` and `PrinterSelection` below are app code, not library types.
 
-MAUI integration leverages platform-specific services and dependency injection for optimal cross-platform experience:
+## Requirements
 
-```mermaid
-graph TD
-    A[MAUI Application] --> B[Platform Services]
-    B --> C[Fiscal Printer Services]
-    C --> D[Hardware Communication]
-    
-    E[Shared UI] --> F[Platform-Specific Views]
-    F --> G[Native Controls]
-    
-    H[Background Services] --> I[Platform Tasks]
-    I --> J[Notifications]
-```
+- The packages target **net10.0**, so the MAUI app must target the .NET 10 MAUI workloads (`net10.0-android`, `net10.0-windows10.0.x`, ...).
+- The implementations communicate with the printer over HTTP (`Szintezis.FisCat.Aee` default `http://127.0.0.1:15000`, `Szintezis.FisCat.Aee.eFP` default `http://127.0.0.1:15001`). Something must serve that endpoint on (or reachable from) the device – for example the vendor's printer service on Windows, or a driver started by your app on Android.
+- On Android, plain-HTTP traffic to `127.0.0.1` may need to be allowed by your network security configuration (`usesCleartextTraffic` or a network-security-config entry). This is standard Android behaviour, not something the packages configure.
 
-### Platform Support Matrix
+## Registration in MauiProgram
 
-| Platform | Status | Specific Features |
-|----------|---------|-------------------|
-| **Windows** | ✅ Full Support | Direct hardware access, background services |
-| **Android** | ✅ Full Support | USB/Bluetooth connectivity, foreground services |
-| **iOS** | ✅ Limited Support | Network connectivity only |
-| **macOS** | ✅ Limited Support | Network connectivity only |
-
-## Project Setup and Configuration
-
-### MauiProgram.cs Configuration
+Both registration methods bind their options with `BindConfiguration`, so an `IConfiguration` must be available in DI. `MauiAppBuilder.Configuration` provides one; add your settings source (e.g. an embedded `appsettings.json`) to it.
 
 ```csharp
-// MauiProgram.cs
-using CronisNext.FiscalPrinter.Abstractions;
-using Szintezis.FisCat.Aee.Extensions;
+using CronisNext.FiscalPrinter.Contexts;
+using CronisNext.FiscalPrinter.Interfaces;
+using CronisNext.FiscalPrinter.Plugins;   // IPrinterInitializationPlugin
+using Szintezis.FisCat.Aee.Efp;           // AddEfpPrinter
+using Szintezis.FisCat.Aee.Extensions;    // AddFisCatPrinter
 
 public static class MauiProgram
 {
     public static MauiApp CreateMauiApp()
     {
         var builder = MauiApp.CreateBuilder();
-        builder
-            .UseMauiApp<App>()
-            .ConfigureFonts(fonts =>
-            {
-                fonts.AddFont("OpenSans-Regular.ttf", "OpenSansRegular");
-            });
+        builder.UseMauiApp<App>();
+        builder.Services.AddMauiBlazorWebView();   // only for Blazor Hybrid
 
-        // Add MAUI Blazor if using hybrid approach
-        builder.Services.AddMauiBlazorWebView();
+        // builder.Configuration.AddJsonStream(...);  // load your settings
 
-        // Configure Fiscal Printer services
-        ConfigureFiscalPrinterServices(builder.Services, builder.Configuration);
+        builder.Services.AddSingleton<PrinterEventNotifier>();
 
-        // Add platform-specific services
-        ConfigurePlatformServices(builder.Services);
+        var printerKind = builder.Configuration["PrinterSelection:Kind"]; // "Efp" or "FisCat" (app setting)
 
-        // Add application services
-        ConfigureApplicationServices(builder.Services);
+        Func<IServiceProvider, Action<object>> publisher = sp =>
+        {
+            var notifier = sp.GetRequiredService<PrinterEventNotifier>();
+            return evt => notifier.Publish(evt);
+        };
+
+        if (string.Equals(printerKind, "Efp", StringComparison.OrdinalIgnoreCase))
+        {
+            builder.Services.AddEfpPrinter(publisher);          // section "EfpPrinterOptions"
+        }
+        else
+        {
+            builder.Services.AddFisCatPrinter(publisher);       // section "FisCatPrinterOptions"
+
+#if ANDROID
+            // Only the legacy AEE implementation runs initialization plugins.
+            builder.Services.AddSingleton<MyUsbPrinterDriver>();
+            builder.Services.AddSingleton<IPrinterInitializationPlugin, UsbDriverInitializationPlugin>();
+#endif
+        }
 
         return builder.Build();
     }
+}
+```
 
-    private static void ConfigureFiscalPrinterServices(IServiceCollection services, IConfiguration configuration)
-    {
-        // Get printer endpoint from configuration
-        var printerEndpoint = configuration.GetConnectionString("FiscalPrinter") ?? "http://192.168.1.100:8080";
+Choosing the implementation at registration time (as above) is the simplest approach: exactly one implementation is registered, so the un-keyed `IFiscalPrinterService` and `IPrinterContext` always belong together.
 
-        services.AddFisCatPrinter(
-            fisCatUri: new Uri(printerEndpoint),
-            eventPublisherConfiguration: sp => obj =>
-            {
-                // Platform-specific event handling
-                var eventService = sp.GetService<IPlatformEventService>();
-                _ = Task.Run(() => eventService?.HandleFiscalEventAsync(obj));
-            }
-        );
-    }
+If you need both implementations in one container (for example to switch at runtime), you **must** register them with distinct `serviceKey` values and resolve the service and context with the same key. Registering both without keys produces a mismatched service/context pair. See [Printer Implementations](Printer-Implementations).
 
-    private static void ConfigurePlatformServices(IServiceCollection services)
-    {
+Options can also be set in code, e.g. to compute the address at runtime:
+
+```csharp
+builder.Services.AddEfpPrinter(
+    publisher,
+    configureAction: (options, sp) => options.PrinterUri = new Uri("http://127.0.0.1:15001"));
+```
+
+## Android: driver initialization with a plugin
+
+A typical Android scenario: the printer is attached over USB and a native/vendor driver must be started inside your app before the local HTTP endpoint is available. The `IPrinterInitializationPlugin` interface (namespace `CronisNext.FiscalPrinter.Plugins`) exists for exactly this.
+
+> **Only the legacy `Szintezis.FisCat.Aee` implementation executes plugins.** The eFP implementation ignores them; its `InitializeAsync` reads the printer status instead.
+
+How the legacy implementation runs plugins during `InitializeAsync`:
+
+- All registered `IPrinterInitializationPlugin`s are resolved and run sequentially, ordered by `Order` (lower first).
+- A plugin returning `false` or throwing marks initialization as failed (`IPrinterContext.State` becomes `Error`) and the remaining plugins are skipped.
+- `OperationCanceledException` also fails initialization and is rethrown.
+- When all plugins succeed (or none are registered) initialization completes and the state becomes `Usable`. The printer itself is not contacted at this point.
+
+```csharp
 #if ANDROID
-        services.AddSingleton<IPlatformEventService, AndroidEventService>();
-        services.AddSingleton<IConnectivityService, AndroidConnectivityService>();
-#elif IOS
-        services.AddSingleton<IPlatformEventService, IOSEventService>();
-        services.AddSingleton<IConnectivityService, IOSConnectivityService>();
-#elif WINDOWS
-        services.AddSingleton<IPlatformEventService, WindowsEventService>();
-        services.AddSingleton<IConnectivityService, WindowsConnectivityService>();
-#elif MACCATALYST
-        services.AddSingleton<IPlatformEventService, MacCatalystEventService>();
-        services.AddSingleton<IConnectivityService, MacConnectivityService>();
-#endif
-        
-        // Common services
-        services.AddSingleton<INotificationService, NotificationService>();
-        services.AddSingleton<ISettingsService, SettingsService>();
-    }
+using CronisNext.FiscalPrinter.Contexts;
+using CronisNext.FiscalPrinter.Plugins;
 
-    private static void ConfigureApplicationServices(IServiceCollection services)
-    {
-        // Business services
-        services.AddScoped<IFiscalTransactionService, FiscalTransactionService>();
-        services.AddScoped<ICashOperationsService, CashOperationsService>();
-        services.AddScoped<IReceiptService, ReceiptService>();
-
-        // View models
-        services.AddTransient<MainPageViewModel>();
-        services.AddTransient<SalesViewModel>();
-        services.AddTransient<CashOperationsViewModel>();
-        services.AddTransient<SettingsViewModel>();
-    }
-}
-```
-
-### Platform-Specific Configurations
-
-#### Android-Specific Setup
-
-```csharp
-// Platforms/Android/MainApplication.cs
-[Application]
-public class MainApplication : MauiApplication
+// Application code. MyUsbPrinterDriver stands for whatever driver your device vendor provides.
+public sealed class UsbDriverInitializationPlugin(MyUsbPrinterDriver driver) : IPrinterInitializationPlugin, IDisposable
 {
-    public MainApplication(IntPtr handle, JniHandleOwnership ownership)
-        : base(handle, ownership)
+    private IPrinterContext? _context;
+
+    public int Order => 0;
+
+    public async Task<bool> InitializeAsync(IPrinterContext printerContext, CancellationToken cancellationToken)
     {
-    }
+        // Keep the context: the plugin can report problems later at runtime.
+        _context = printerContext;
+        driver.Disconnected += OnDisconnected;
 
-    protected override MauiApp CreateMauiApp() => MauiProgram.CreateMauiApp();
-
-    public override void OnCreate()
-    {
-        base.OnCreate();
-        
-        // Initialize Android-specific services
-        InitializeAndroidServices();
-    }
-
-    private void InitializeAndroidServices()
-    {
-        // Set up foreground service for background operations
-        var intent = new Intent(this, typeof(FiscalPrinterForegroundService));
-        StartForegroundService(intent);
-    }
-}
-
-// Android Foreground Service for background operations
-[Service(ForegroundServiceType = ForegroundService.TypeDataSync)]
-public class FiscalPrinterForegroundService : Service
-{
-    private const int ServiceId = 1001;
-
-    public override IBinder? OnBind(Intent? intent) => null;
-
-    public override StartCommandResult OnStartCommand(Intent? intent, StartCommandFlags flags, int startId)
-    {
-        var notification = CreateNotification();
-        StartForeground(ServiceId, notification);
-        
-        // Initialize fiscal printer monitoring
-        _ = Task.Run(async () => await StartFiscalPrinterMonitoringAsync());
-        
-        return StartCommandResult.Sticky;
-    }
-
-    private Notification CreateNotification()
-    {
-        var channelId = "fiscal_printer_service";
-        var channel = new NotificationChannel(channelId, "Fiscal Printer Service", NotificationImportance.Low);
-        
-        var notificationManager = GetSystemService(NotificationService) as NotificationManager;
-        notificationManager?.CreateNotificationChannel(channel);
-
-        return new NotificationCompat.Builder(this, channelId)
-            .SetContentTitle("Fiscal Printer Service")
-            .SetContentText("Monitoring fiscal printer status")
-            .SetSmallIcon(Resource.Drawable.ic_notification)
-            .SetOngoing(true)
-            .Build();
-    }
-}
-```
-
-#### Windows-Specific Setup
-
-```csharp
-// Platforms/Windows/App.xaml.cs
-public partial class App : MauiWinUIApplication
-{
-    public App()
-    {
-        this.InitializeComponent();
-    }
-
-    protected override MauiApp CreateMauiApp()
-    {
-        return MauiProgram.CreateMauiApp();
-    }
-
-    protected override void OnLaunched(LaunchActivatedEventArgs args)
-    {
-        base.OnLaunched(args);
-        
-        // Initialize Windows-specific features
-        InitializeWindowsFeatures();
-    }
-
-    private void InitializeWindowsFeatures()
-    {
-        // Set up Windows-specific background tasks
-        RegisterBackgroundTask();
-        
-        // Configure Windows notifications
-        ConfigureWindowsNotifications();
-    }
-
-    private async void RegisterBackgroundTask()
-    {
-        const string taskName = "FiscalPrinterMonitorTask";
-        
-        // Check if task is already registered
-        foreach (var task in BackgroundTaskRegistration.AllTasks)
+        if (!await driver.StartAsync(cancellationToken))
         {
-            if (task.Value.Name == taskName)
-                return;
+            printerContext.PushWarning("Printer driver could not be started");
+            return false;   // -> initialization fails, state = Error
         }
 
-        // Request background access
-        var access = await BackgroundExecutionManager.RequestAccessAsync();
-        if (access == BackgroundAccessStatus.Denied)
-            return;
-
-        // Register background task
-        var builder = new BackgroundTaskBuilder
-        {
-            Name = taskName,
-            TaskEntryPoint = "CronisNext.Maui.BackgroundTasks.FiscalPrinterMonitorTask"
-        };
-
-        builder.SetTrigger(new TimeTrigger(15, false)); // Every 15 minutes
-        builder.Register();
-    }
-}
-```
-
-## MVVM Implementation
-
-### Base ViewModel
-
-```csharp
-public abstract class BaseViewModel : INotifyPropertyChanged
-{
-    protected readonly IFiscalPrinterService _fiscalPrinter;
-    protected readonly IPlatformEventService _platformEvents;
-    protected readonly INotificationService _notifications;
-
-    private bool _isBusy;
-    private string _title = string.Empty;
-
-    protected BaseViewModel(
-        IFiscalPrinterService fiscalPrinter,
-        IPlatformEventService platformEvents,
-        INotificationService notifications)
-    {
-        _fiscalPrinter = fiscalPrinter;
-        _platformEvents = platformEvents;
-        _notifications = notifications;
-    }
-
-    public bool IsBusy
-    {
-        get => _isBusy;
-        set => SetProperty(ref _isBusy, value);
-    }
-
-    public string Title
-    {
-        get => _title;
-        set => SetProperty(ref _title, value);
-    }
-
-    protected bool SetProperty<T>(ref T backingStore, T value, [CallerMemberName] string propertyName = "")
-    {
-        if (EqualityComparer<T>.Default.Equals(backingStore, value))
-            return false;
-
-        backingStore = value;
-        OnPropertyChanged(propertyName);
         return true;
     }
 
-    public event PropertyChangedEventHandler? PropertyChanged;
-
-    protected void OnPropertyChanged([CallerMemberName] string propertyName = "")
+    private void OnDisconnected(object? sender, EventArgs e)
     {
-        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(propertyName));
+        _context?.PushWarning("Printer connection lost");
+        _context?.SetErrorState();
     }
 
-    protected async Task ExecuteWithBusyIndicatorAsync(Func<Task> operation, string? errorMessage = null)
-    {
-        if (IsBusy) return;
-
-        try
-        {
-            IsBusy = true;
-            await operation();
-        }
-        catch (Exception ex)
-        {
-            var message = errorMessage ?? "An error occurred during the operation";
-            await _notifications.ShowErrorAsync($"{message}: {ex.Message}");
-        }
-        finally
-        {
-            IsBusy = false;
-        }
-    }
+    public void Dispose() => driver.Disconnected -= OnDisconnected;
 }
-```
-
-### Sales Transaction ViewModel
-
-```csharp
-public class SalesViewModel : BaseViewModel
-{
-    private ObservableCollection<SalesItemViewModel> _items = new();
-    private ObservableCollection<PaymentViewModel> _payments = new();
-    private decimal _totalAmount;
-    private decimal _totalPaid;
-    private decimal _changeAmount;
-
-    public SalesViewModel(
-        IFiscalPrinterService fiscalPrinter,
-        IPlatformEventService platformEvents,
-        INotificationService notifications)
-        : base(fiscalPrinter, platformEvents, notifications)
-    {
-        Title = "Sales Transaction";
-        
-        // Initialize commands
-        AddItemCommand = new AsyncRelayCommand(AddItemAsync);
-        RemoveItemCommand = new AsyncRelayCommand<SalesItemViewModel>(RemoveItemAsync);
-        AddPaymentCommand = new AsyncRelayCommand(AddPaymentAsync);
-        ProcessTransactionCommand = new AsyncRelayCommand(ProcessTransactionAsync, CanProcessTransaction);
-        ClearTransactionCommand = new AsyncRelayCommand(ClearTransactionAsync);
-
-        // Initialize with default item
-        AddDefaultItem();
-    }
-
-    public ObservableCollection<SalesItemViewModel> Items
-    {
-        get => _items;
-        set => SetProperty(ref _items, value);
-    }
-
-    public ObservableCollection<PaymentViewModel> Payments
-    {
-        get => _payments;
-        set => SetProperty(ref _payments, value);
-    }
-
-    public decimal TotalAmount
-    {
-        get => _totalAmount;
-        set => SetProperty(ref _totalAmount, value);
-    }
-
-    public decimal TotalPaid
-    {
-        get => _totalPaid;
-        set => SetProperty(ref _totalPaid, value);
-    }
-
-    public decimal ChangeAmount
-    {
-        get => _changeAmount;
-        set => SetProperty(ref _changeAmount, value);
-    }
-
-    public IAsyncRelayCommand AddItemCommand { get; }
-    public IAsyncRelayCommand<SalesItemViewModel> RemoveItemCommand { get; }
-    public IAsyncRelayCommand AddPaymentCommand { get; }
-    public IAsyncRelayCommand ProcessTransactionCommand { get; }
-    public IAsyncRelayCommand ClearTransactionCommand { get; }
-
-    private async Task AddItemAsync()
-    {
-        var newItem = new SalesItemViewModel();
-        newItem.PropertyChanged += OnItemPropertyChanged;
-        Items.Add(newItem);
-        RecalculateTotals();
-    }
-
-    private async Task RemoveItemAsync(SalesItemViewModel? item)
-    {
-        if (item != null && Items.Contains(item))
-        {
-            item.PropertyChanged -= OnItemPropertyChanged;
-            Items.Remove(item);
-            RecalculateTotals();
-        }
-    }
-
-    private async Task AddPaymentAsync()
-    {
-        var remainingAmount = Math.Max(0, TotalAmount - TotalPaid);
-        var newPayment = new PaymentViewModel { Amount = remainingAmount };
-        newPayment.PropertyChanged += OnPaymentPropertyChanged;
-        Payments.Add(newPayment);
-        RecalculatePayments();
-    }
-
-    private async Task ProcessTransactionAsync()
-    {
-        await ExecuteWithBusyIndicatorAsync(async () =>
-        {
-            var receipt = CreateReceiptFromCurrentData();
-            var result = await _fiscalPrinter.PrintReceiptAsync(receipt, null, false, CancellationToken.None);
-
-            if (result.IsSuccess)
-            {
-                await _notifications.ShowSuccessAsync($"Receipt printed: {result.Value.ReceiptNo}");
-                await ClearTransactionAsync();
-            }
-            else
-            {
-                var errorMessage = string.Join(", ", result.Errors);
-                await _notifications.ShowErrorAsync($"Transaction failed: {errorMessage}");
-            }
-        }, "Failed to process transaction");
-    }
-
-    private bool CanProcessTransaction()
-    {
-        return Items.Any() && Math.Abs(TotalPaid - TotalAmount) < 0.01m && !IsBusy;
-    }
-
-    private async Task ClearTransactionAsync()
-    {
-        foreach (var item in Items)
-            item.PropertyChanged -= OnItemPropertyChanged;
-        foreach (var payment in Payments)
-            payment.PropertyChanged -= OnPaymentPropertyChanged;
-
-        Items.Clear();
-        Payments.Clear();
-        AddDefaultItem();
-        RecalculateTotals();
-    }
-
-    private void AddDefaultItem()
-    {
-        var defaultItem = new SalesItemViewModel
-        {
-            ProductName = "",
-            Quantity = 1,
-            UnitPrice = 0,
-            VatCode = "A"
-        };
-        defaultItem.PropertyChanged += OnItemPropertyChanged;
-        Items.Add(defaultItem);
-    }
-
-    private void OnItemPropertyChanged(object? sender, PropertyChangedEventArgs e)
-    {
-        if (e.PropertyName == nameof(SalesItemViewModel.Quantity) || 
-            e.PropertyName == nameof(SalesItemViewModel.UnitPrice))
-        {
-            RecalculateTotals();
-        }
-    }
-
-    private void OnPaymentPropertyChanged(object? sender, PropertyChangedEventArgs e)
-    {
-        if (e.PropertyName == nameof(PaymentViewModel.Amount))
-        {
-            RecalculatePayments();
-        }
-    }
-
-    private void RecalculateTotals()
-    {
-        TotalAmount = Items.Sum(i => i.Quantity * i.UnitPrice);
-        RecalculatePayments();
-        ProcessTransactionCommand.NotifyCanExecuteChanged();
-    }
-
-    private void RecalculatePayments()
-    {
-        TotalPaid = Payments.Sum(p => p.Amount);
-        ChangeAmount = Math.Max(0, TotalPaid - TotalAmount);
-        ProcessTransactionCommand.NotifyCanExecuteChanged();
-    }
-
-    private Receipt CreateReceiptFromCurrentData()
-    {
-        return new Receipt
-        {
-            Barcode = $"MAUI{DateTime.Now:yyyyMMddHHmmss}",
-            TotalAmount = TotalAmount,
-            Items = Items.Where(i => !string.IsNullOrWhiteSpace(i.ProductName)).Select(item => new Receipt.Item
-            {
-                ShortName = item.ProductName,
-                SalesUnitTypeCode = "PCS",
-                Precision = 0,
-                Quantity = item.Quantity,
-                GrossPrice = item.UnitPrice,
-                GrossValue = item.Quantity * item.UnitPrice,
-                VatCode = item.VatCode
-            }).ToList(),
-            Payments = Payments.Where(p => p.Amount > 0).Select(payment => new Receipt.Payment
-            {
-                Amount = payment.Amount,
-                PaidMode = payment.PaymentMethod
-            }).ToList()
-        };
-    }
-}
-
-public class SalesItemViewModel : INotifyPropertyChanged
-{
-    private string _productName = "";
-    private decimal _quantity = 1;
-    private decimal _unitPrice = 0;
-    private string _vatCode = "A";
-
-    public string ProductName
-    {
-        get => _productName;
-        set => SetProperty(ref _productName, value);
-    }
-
-    public decimal Quantity
-    {
-        get => _quantity;
-        set => SetProperty(ref _quantity, value);
-    }
-
-    public decimal UnitPrice
-    {
-        get => _unitPrice;
-        set => SetProperty(ref _unitPrice, value);
-    }
-
-    public string VatCode
-    {
-        get => _vatCode;
-        set => SetProperty(ref _vatCode, value);
-    }
-
-    public decimal ExtendedPrice => Quantity * UnitPrice;
-
-    public event PropertyChangedEventHandler? PropertyChanged;
-
-    protected bool SetProperty<T>(ref T backingStore, T value, [CallerMemberName] string propertyName = "")
-    {
-        if (EqualityComparer<T>.Default.Equals(backingStore, value))
-            return false;
-
-        backingStore = value;
-        OnPropertyChanged(propertyName);
-        
-        // Notify dependent properties
-        if (propertyName == nameof(Quantity) || propertyName == nameof(UnitPrice))
-        {
-            OnPropertyChanged(nameof(ExtendedPrice));
-        }
-        
-        return true;
-    }
-
-    protected void OnPropertyChanged([CallerMemberName] string propertyName = "")
-    {
-        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(propertyName));
-    }
-}
-
-public class PaymentViewModel : INotifyPropertyChanged
-{
-    private decimal _amount;
-    private PaidMode _paymentMethod = PaidMode.LocalCash;
-
-    public decimal Amount
-    {
-        get => _amount;
-        set => SetProperty(ref _amount, value);
-    }
-
-    public PaidMode PaymentMethod
-    {
-        get => _paymentMethod;
-        set => SetProperty(ref _paymentMethod, value);
-    }
-
-    public event PropertyChangedEventHandler? PropertyChanged;
-
-    protected bool SetProperty<T>(ref T backingStore, T value, [CallerMemberName] string propertyName = "")
-    {
-        if (EqualityComparer<T>.Default.Equals(backingStore, value))
-            return false;
-
-        backingStore = value;
-        OnPropertyChanged(propertyName);
-        return true;
-    }
-
-    protected void OnPropertyChanged([CallerMemberName] string propertyName = "")
-    {
-        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(propertyName));
-    }
-}
-```
-
-## Platform-Specific Views
-
-### Main Page (Cross-Platform)
-
-```xml
-<?xml version="1.0" encoding="utf-8" ?>
-<ContentPage x:Class="CronisNext.Maui.Views.MainPage"
-             xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
-             xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
-             xmlns:vm="clr-namespace:CronisNext.Maui.ViewModels"
-             Title="{Binding Title}">
-
-    <ContentPage.BindingContext>
-        <vm:MainPageViewModel />
-    </ContentPage.BindingContext>
-
-    <ScrollView>
-        <VerticalStackLayout Spacing="25" Padding="30,0" VerticalOptions="Center">
-            
-            <!-- Printer Status Display -->
-            <Frame BackgroundColor="{Binding StatusBackgroundColor}" HasShadow="True">
-                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
-                    <Label Grid.Column="0" 
-                           Text="{Binding StatusIcon}" 
-                           FontFamily="FontAwesome" 
-                           FontSize="24" 
-                           TextColor="{Binding StatusTextColor}" 
-                           VerticalOptions="Center" />
-                    
-                    <StackLayout Grid.Column="1">
-                        <Label Text="{Binding PrinterStatusText}" 
-                               FontSize="18" 
-                               FontAttributes="Bold" 
-                               TextColor="{Binding StatusTextColor}" />
-                        <Label Text="{Binding PrinterStatusDetails}" 
-                               FontSize="14" 
-                               TextColor="{Binding StatusTextColor}" />
-                    </StackLayout>
-                    
-                    <Button Grid.Column="2" 
-                            Text="Refresh" 
-                            Command="{Binding RefreshStatusCommand}" 
-                            BackgroundColor="Transparent" 
-                            TextColor="{Binding StatusTextColor}" />
-                </Grid>
-            </Frame>
-
-            <!-- Navigation Buttons -->
-            <Grid ColumnDefinitions="*,*" RowDefinitions="Auto,Auto" ColumnSpacing="10" RowSpacing="10">
-                
-                <Button Grid.Row="0" Grid.Column="0"
-                        Text="Sales"
-                        FontSize="18"
-                        BackgroundColor="#2196F3"
-                        TextColor="White"
-                        Command="{Binding NavigateToSalesCommand}" />
-                
-                <Button Grid.Row="0" Grid.Column="1"
-                        Text="Cash Operations"
-                        FontSize="18"
-                        BackgroundColor="#4CAF50"
-                        TextColor="White"
-                        Command="{Binding NavigateToCashOperationsCommand}" />
-                
-                <Button Grid.Row="1" Grid.Column="0"
-                        Text="Reports"
-                        FontSize="18"
-                        BackgroundColor="#FF9800"
-                        TextColor="White"
-                        Command="{Binding NavigateToReportsCommand}" />
-                
-                <Button Grid.Row="1" Grid.Column="1"
-                        Text="Settings"
-                        FontSize="18"
-                        BackgroundColor="#9C27B0"
-                        TextColor="White"
-                        Command="{Binding NavigateToSettingsCommand}" />
-                        
-            </Grid>
-
-            <!-- Quick Actions -->
-            <StackLayout>
-                <Label Text="Quick Actions" FontSize="16" FontAttributes="Bold" />
-                
-                <Button Text="Open Day"
-                        BackgroundColor="#009688"
-                        TextColor="White"
-                        Command="{Binding OpenDayCommand}"
-                        IsVisible="{Binding CanOpenDay}" />
-                
-                <Button Text="Close Day"
-                        BackgroundColor="#F44336"
-                        TextColor="White"
-                        Command="{Binding CloseDayCommand}"
-                        IsVisible="{Binding CanCloseDay}" />
-                
-                <Button Text="Print X-Report"
-                        BackgroundColor="#607D8B"
-                        TextColor="White"
-                        Command="{Binding PrintXReportCommand}" />
-            </StackLayout>
-
-        </VerticalStackLayout>
-    </ScrollView>
-
-</ContentPage>
-```
-
-### Sales Page
-
-```xml
-<?xml version="1.0" encoding="utf-8" ?>
-<ContentPage x:Class="CronisNext.Maui.Views.SalesPage"
-             xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
-             xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
-             xmlns:vm="clr-namespace:CronisNext.Maui.ViewModels"
-             Title="{Binding Title}">
-
-    <ContentPage.BindingContext>
-        <vm:SalesViewModel />
-    </ContentPage.BindingContext>
-
-    <Grid RowDefinitions="*,Auto,Auto">
-        
-        <!-- Items List -->
-        <ScrollView Grid.Row="0">
-            <StackLayout>
-                <Label Text="Items" FontSize="18" FontAttributes="Bold" />
-                
-                <CollectionView ItemsSource="{Binding Items}">
-                    <CollectionView.ItemTemplate>
-                        <DataTemplate>
-                            <Grid ColumnDefinitions="*,80,100,60,Auto" ColumnSpacing="5" Padding="5">
-                                <Entry Grid.Column="0" 
-                                       Text="{Binding ProductName}" 
-                                       Placeholder="Product name" />
-                                <Entry Grid.Column="1" 
-                                       Text="{Binding Quantity}" 
-                                       Placeholder="Qty"
-                                       Keyboard="Numeric" />
-                                <Entry Grid.Column="2" 
-                                       Text="{Binding UnitPrice}" 
-                                       Placeholder="Price"
-                                       Keyboard="Numeric" />
-                                <Picker Grid.Column="3" 
-                                        SelectedItem="{Binding VatCode}">
-                                    <Picker.ItemsSource>
-                                        <x:Array Type="{x:Type x:String}">
-                                            <x:String>A</x:String>
-                                            <x:String>B</x:String>
-                                            <x:String>C</x:String>
-                                            <x:String>D</x:String>
-                                        </x:Array>
-                                    </Picker.ItemsSource>
-                                </Picker>
-                                <Button Grid.Column="4" 
-                                        Text="×" 
-                                        BackgroundColor="Red" 
-                                        TextColor="White"
-                                        Command="{Binding Source={RelativeSource AncestorType={x:Type vm:SalesViewModel}}, Path=RemoveItemCommand}"
-                                        CommandParameter="{Binding}" />
-                            </Grid>
-                        </DataTemplate>
-                    </CollectionView.ItemTemplate>
-                </CollectionView>
-                
-                <Button Text="Add Item" 
-                        Command="{Binding AddItemCommand}" 
-                        BackgroundColor="#2196F3" 
-                        TextColor="White" />
-            </StackLayout>
-        </ScrollView>
-
-        <!-- Payment Section -->
-        <StackLayout Grid.Row="1" Padding="10">
-            <Label Text="Payment" FontSize="18" FontAttributes="Bold" />
-            
-            <CollectionView ItemsSource="{Binding Payments}">
-                <CollectionView.ItemTemplate>
-                    <DataTemplate>
-                        <Grid ColumnDefinitions="*,*,Auto" ColumnSpacing="5">
-                            <Entry Grid.Column="0" 
-                                   Text="{Binding Amount}" 
-                                   Placeholder="Amount"
-                                   Keyboard="Numeric" />
-                            <Picker Grid.Column="1" 
-                                    SelectedItem="{Binding PaymentMethod}">
-                                <Picker.ItemsSource>
-                                    <x:Array Type="{x:Type x:String}">
-                                        <x:String>LocalCash</x:String>
-                                        <x:String>CreditCard</x:String>
-                                        <x:String>ForeignCash</x:String>
-                                    </x:Array>
-                                </Picker.ItemsSource>
-                            </Picker>
-                            <Button Grid.Column="2" 
-                                    Text="×" 
-                                    BackgroundColor="Red" 
-                                    TextColor="White" />
-                        </Grid>
-                    </DataTemplate>
-                </CollectionView.ItemTemplate>
-            </CollectionView>
-            
-            <Button Text="Add Payment" 
-                    Command="{Binding AddPaymentCommand}" 
-                    BackgroundColor="#4CAF50" 
-                    TextColor="White" />
-        </StackLayout>
-
-        <!-- Total and Actions -->
-        <StackLayout Grid.Row="2" Padding="10" BackgroundColor="#F5F5F5">
-            <Grid ColumnDefinitions="*,*">
-                <StackLayout Grid.Column="0">
-                    <Label Text="{Binding TotalAmount, StringFormat='Total: {0:C}'}" FontSize="16" FontAttributes="Bold" />
-                    <Label Text="{Binding TotalPaid, StringFormat='Paid: {0:C}'}" FontSize="14" />
-                    <Label Text="{Binding ChangeAmount, StringFormat='Change: {0:C}'}" FontSize="14" />
-                </StackLayout>
-                
-                <StackLayout Grid.Column="1">
-                    <Button Text="Process Transaction"
-                            Command="{Binding ProcessTransactionCommand}"
-                            BackgroundColor="#FF5722"
-                            TextColor="White"
-                            FontSize="16" />
-                    <Button Text="Clear"
-                            Command="{Binding ClearTransactionCommand}"
-                            BackgroundColor="#9E9E9E"
-                            TextColor="White" />
-                </StackLayout>
-            </Grid>
-        </StackLayout>
-
-    </Grid>
-
-</ContentPage>
-```
-
-## Platform Services
-
-### Notification Service
-
-```csharp
-public interface INotificationService
-{
-    Task ShowSuccessAsync(string message);
-    Task ShowErrorAsync(string message);
-    Task ShowWarningAsync(string message);
-    Task ShowInfoAsync(string message);
-}
-
-public class NotificationService : INotificationService
-{
-    public async Task ShowSuccessAsync(string message)
-    {
-        await ShowNotificationAsync(message, "Success", NotificationType.Success);
-    }
-
-    public async Task ShowErrorAsync(string message)
-    {
-        await ShowNotificationAsync(message, "Error", NotificationType.Error);
-    }
-
-    public async Task ShowWarningAsync(string message)
-    {
-        await ShowNotificationAsync(message, "Warning", NotificationType.Warning);
-    }
-
-    public async Task ShowInfoAsync(string message)
-    {
-        await ShowNotificationAsync(message, "Information", NotificationType.Info);
-    }
-
-    private async Task ShowNotificationAsync(string message, string title, NotificationType type)
-    {
-#if ANDROID
-        await ShowAndroidNotificationAsync(message, title, type);
-#elif IOS
-        await ShowIOSNotificationAsync(message, title, type);
-#elif WINDOWS
-        await ShowWindowsNotificationAsync(message, title, type);
-#else
-        // Fallback to simple alert
-        await Application.Current?.MainPage?.DisplayAlert(title, message, "OK");
 #endif
-    }
-
-#if ANDROID
-    private async Task ShowAndroidNotificationAsync(string message, string title, NotificationType type)
-    {
-        var context = Platform.CurrentActivity ?? Android.App.Application.Context;
-        var notificationManager = NotificationManagerCompat.From(context);
-
-        var channelId = "fiscal_printer_notifications";
-        var channel = new NotificationChannel(channelId, "Fiscal Printer", NotificationImportance.Default);
-        notificationManager.CreateNotificationChannel(channel);
-
-        var notification = new NotificationCompat.Builder(context, channelId)
-            .SetContentTitle(title)
-            .SetContentText(message)
-            .SetSmallIcon(GetNotificationIcon(type))
-            .SetAutoCancel(true)
-            .Build();
-
-        notificationManager.Notify(Random.Shared.Next(), notification);
-        
-        // Also show toast for immediate feedback
-        Android.Widget.Toast.MakeText(context, message, Android.Widget.ToastLength.Long)?.Show();
-    }
-
-    private int GetNotificationIcon(NotificationType type)
-    {
-        return type switch
-        {
-            NotificationType.Success => Resource.Drawable.ic_success,
-            NotificationType.Error => Resource.Drawable.ic_error,
-            NotificationType.Warning => Resource.Drawable.ic_warning,
-            _ => Resource.Drawable.ic_info
-        };
-    }
-#endif
-
-#if WINDOWS
-    private async Task ShowWindowsNotificationAsync(string message, string title, NotificationType type)
-    {
-        var toastContent = new ToastContent
-        {
-            Visual = new ToastVisual
-            {
-                BindingGeneric = new ToastBindingGeneric
-                {
-                    Children =
-                    {
-                        new AdaptiveText { Text = title },
-                        new AdaptiveText { Text = message }
-                    }
-                }
-            }
-        };
-
-        var toast = new ToastNotification(toastContent.GetXml());
-        ToastNotificationManager.CreateToastNotifier().Show(toast);
-    }
-#endif
-}
-
-public enum NotificationType
-{
-    Success,
-    Error,
-    Warning,
-    Info
-}
 ```
 
-### Settings Service
+Register plugins as singletons (as above) if they need to keep the context and driver subscriptions alive for the lifetime of the app.
+
+After a plugin has called `SetErrorState`, the next successful status read by the service (e.g. `RefreshStatusAsync`, or most legacy AEE operations, which read the status first) sets the state back to `Usable` or `Warning`. A failed *initialization* is different: with the legacy AEE implementation a status refresh does not complete it, so call `InitializeAsync` again once the driver is available (the eFP implementation's `RefreshStatusAsync` does complete a pending initialization).
+
+See [Initialization Plugins](Initialization-Plugins) for more.
+
+## Initializing at startup
+
+Call `InitializeAsync` once when the app starts. It is safe to call more than once: if initialization has already succeeded or is in progress, the call returns immediately; after a failure it can be retried.
 
 ```csharp
-public interface ISettingsService
+public partial class App : Application
 {
-    Task<string> GetPrinterEndpointAsync();
-    Task SetPrinterEndpointAsync(string endpoint);
-    Task<bool> GetAutoOpenDayAsync();
-    Task SetAutoOpenDayAsync(bool autoOpen);
-    Task<decimal> GetDefaultOpeningAmountAsync();
-    Task SetDefaultOpeningAmountAsync(decimal amount);
-}
+    private readonly IServiceProvider _services;
 
-public class SettingsService : ISettingsService
-{
-    public async Task<string> GetPrinterEndpointAsync()
+    public App(IServiceProvider services)
     {
-        return await SecureStorage.GetAsync("printer_endpoint") ?? "http://192.168.1.100:8080";
+        InitializeComponent();
+        _services = services;
+        _ = InitializePrinterAsync();
     }
 
-    public async Task SetPrinterEndpointAsync(string endpoint)
-    {
-        await SecureStorage.SetAsync("printer_endpoint", endpoint);
-    }
-
-    public async Task<bool> GetAutoOpenDayAsync()
-    {
-        var value = await SecureStorage.GetAsync("auto_open_day") ?? "false";
-        return bool.Parse(value);
-    }
-
-    public async Task SetAutoOpenDayAsync(bool autoOpen)
-    {
-        await SecureStorage.SetAsync("auto_open_day", autoOpen.ToString());
-    }
-
-    public async Task<decimal> GetDefaultOpeningAmountAsync()
-    {
-        var value = await SecureStorage.GetAsync("default_opening_amount") ?? "0";
-        return decimal.Parse(value);
-    }
-
-    public async Task SetDefaultOpeningAmountAsync(decimal amount)
-    {
-        await SecureStorage.SetAsync("default_opening_amount", amount.ToString());
-    }
-}
-```
-
-## Background Services and Tasks
-
-### Background Monitoring Service
-
-```csharp
-public class FiscalPrinterBackgroundService
-{
-    private readonly IFiscalPrinterService _fiscalPrinter;
-    private readonly IPrinterContext _printerContext;
-    private readonly INotificationService _notifications;
-    private readonly Timer _monitoringTimer;
-
-    public FiscalPrinterBackgroundService(
-        IFiscalPrinterService fiscalPrinter,
-        IPrinterContext printerContext,
-        INotificationService notifications)
-    {
-        _fiscalPrinter = fiscalPrinter;
-        _printerContext = printerContext;
-        _notifications = notifications;
-        
-        // Start monitoring every 30 seconds
-        _monitoringTimer = new Timer(MonitorPrinterStatus, null, 
-            TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(30));
-    }
-
-    private async void MonitorPrinterStatus(object? state)
+    private async Task InitializePrinterAsync()
     {
         try
         {
-            if (!_printerContext.Initialized)
-                return;
-
-            await _fiscalPrinter.RefreshStatusAsync(CancellationToken.None);
-            
-            var status = _printerContext.Status;
-            if (status == null) return;
-
-            // Check for critical issues
-            if (status.PrinterCover)
-            {
-                await _notifications.ShowWarningAsync("Printer cover is open");
-            }
-            
-            if (status.PaperError)
-            {
-                await _notifications.ShowErrorAsync("Paper error detected - check paper supply");
-            }
-            
-            if (status.SalesOver24Hours)
-            {
-                await _notifications.ShowWarningAsync("Fiscal day must be closed (over 24 hours)");
-            }
+            var printer = _services.GetRequiredService<IFiscalPrinterService>();
+            await printer.InitializeAsync();
         }
         catch (Exception ex)
         {
-            // Log error but don't crash the monitoring
-            System.Diagnostics.Debug.WriteLine($"Background monitoring error: {ex.Message}");
+            // eFP rethrows unexpected exceptions after marking initialization as failed.
+            System.Diagnostics.Debug.WriteLine(ex);
         }
     }
 
-    public void Dispose()
+    protected override Window CreateWindow(IActivationState? activationState) => new(new MainPage());
+}
+```
+
+Code that must not print before the printer is ready can wait for the outcome:
+
+```csharp
+await printerContext.UntilInitialized(cancellationToken); // completes on success OR failure
+if (!printerContext.Initialized)
+{
+    // initialization failed – show an error, offer a retry (call InitializeAsync again)
+}
+```
+
+For a periodic status refresh while the app runs, use a timer or loop that calls `RefreshStatusAsync` (see [Background Services](Background-Services)). On mobile, pause it when the app goes to the background.
+
+## UI updates on the main thread
+
+Events are delivered synchronously to the `Action<object>` you configured, on the thread that changed the printer state – usually a thread-pool thread. Marshal to the UI thread before touching UI, and never block in the handler.
+
+```csharp
+// Application code
+public sealed class PrinterEventNotifier
+{
+    public event Action<object>? EventReceived;
+
+    public void Publish(object evt)
     {
-        _monitoringTimer?.Dispose();
+        try { EventReceived?.Invoke(evt); }
+        catch { /* never let a subscriber break a printer operation */ }
     }
 }
 ```
 
-## Best Practices for MAUI Integration
+### MVVM page / view model
 
-### Performance Optimization
+```csharp
+using CommunityToolkit.Mvvm.ComponentModel; // optional, any INotifyPropertyChanged works
+using CronisNext.FiscalPrinter.Contexts;
+using CronisNext.FiscalPrinter.Events;
 
-1. **Use ObservableCollection for data binding**
-2. **Implement proper MVVM patterns**
-3. **Use async/await consistently**
-4. **Dispose resources properly**
-5. **Cache frequently accessed data**
+public sealed partial class PrinterStatusViewModel : ObservableObject
+{
+    private readonly IPrinterContext _context;
 
-### Platform-Specific Considerations
+    [ObservableProperty] private string _state = "";
+    [ObservableProperty] private string? _warning;
 
-1. **Android**: Use foreground services for background operations
-2. **iOS**: Handle background app refresh limitations  
-3. **Windows**: Leverage background tasks for monitoring
-4. **macOS**: Consider sandboxing restrictions
+    public PrinterStatusViewModel(IPrinterContext context, PrinterEventNotifier notifier)
+    {
+        _context = context;
+        notifier.EventReceived += OnPrinterEvent;
+        State = context.State.ToString();
+    }
 
-### Error Handling
+    private void OnPrinterEvent(object evt)
+    {
+        // Fire-and-forget: do not wait for the UI thread inside the publisher.
+        MainThread.BeginInvokeOnMainThread(() =>
+        {
+            switch (evt)
+            {
+                case PrinterStateChangedEvent e: State = e.State.ToString(); break;
+                case PrinterWarningEvent w:      Warning = w.Message;        break;
+            }
+        });
+    }
+}
+```
 
-1. **Platform-specific error handling**
-2. **Network connectivity checks**
-3. **Graceful degradation when printer unavailable**
-4. **User-friendly error messages**
+Use `MainThread.BeginInvokeOnMainThread`, not `InvokeOnMainThreadAsync(...).Wait()`: the publisher may be called while the context holds an internal lock, and blocking there can deadlock.
 
-### Testing Strategy
+### Blazor Hybrid components
 
-1. **Unit tests for ViewModels**
-2. **Integration tests for services**
-3. **Platform-specific testing**
-4. **Device testing across platforms**
+In a `BlazorWebView`, components work exactly as in [Blazor Integration](Blazor-Integration): subscribe to the notifier and call `InvokeAsync(StateHasChanged)`, which dispatches to the WebView's renderer thread. The paper/electronic toggle and reprint button examples from that page apply unchanged.
 
-## Related Topics
+## Implementation notes
 
-- **[Blazor Integration](Blazor-Integration)** - Web application integration patterns
-- **[Background Services](Background-Services)** - Automated operations and monitoring
-- **[Error Handling](Error-Handling)** - Comprehensive error management
-- **[Best Practices](Best-Practices)** - Performance and security guidelines
+| | `Szintezis.FisCat.Aee` | `Szintezis.FisCat.Aee.eFP` |
+|---|---|---|
+| Runs `IPrinterInitializationPlugin`s | Yes | No |
+| `InitializeAsync` contacts the printer | No | Yes (status read) |
+| Electronic receipts (`SupportsElectronicReceipts`) | No | Yes |
+| `ReprintLastOutputAsync` | Fails with `ReceiptReprintNotSupportedError` | Supported |
+
+## See also
+
+- [Installation and Setup](Installation-and-Setup)
+- [Initialization Plugins](Initialization-Plugins)
+- [Event-Driven Architecture](Event-Driven-Architecture)
+- [Status Monitoring](Status-Monitoring)

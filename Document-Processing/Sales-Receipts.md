@@ -1,611 +1,254 @@
 ﻿# Sales Receipts
 
-Sales receipts are the most common transaction type for retail operations. This guide covers everything you need to know about creating, printing, and managing sales receipts.
-
-## Overview
-
-Sales receipts follow a **build-and-print** pattern where you create a complete receipt object with all items and payments, then print it in a single atomic operation.
+A sales receipt (`DocumentType.Normal`) is printed in two steps: **open** a fiscal receipt, then **print** the complete `Receipt` (items, discounts, payments, footer, barcode) and close it. Both calls return a `PrintResponse`.
 
 ```mermaid
 graph TD
-    A[Create Receipt Object] --> B[Add Items with VAT Codes]
-    B --> C[Apply Discounts if needed]
-    C --> D[Add Payment Methods]
-    D --> E[Print Receipt]
-    E --> F{Success?}
-    F -->|Yes| G[Receipt Number Generated]
-    F -->|No| H[Handle Error]
-    
-    I[Customer Display] -.-> B
-    I -.-> C
-    I -.-> D
+    A[PrintReceiptOpenAsync] -->|Ok: DocumentNumber| B[PrintReceiptAsync]
+    A -->|AlreadyPrintedError| D[Treat as already done]
+    A -->|other error| E[Handle error]
+    B -->|Ok| C[Document completed]
+    B -->|error| F[Retry the whole flow with the saved DocumentNumber]
 ```
 
-## Basic Receipt Structure
+## Methods
 
-### Minimal Receipt
+```csharp
+ValueTask<Result<PrintResponse>> PrintReceiptOpenAsync(
+    string? receiptNo, bool documentCanceled = false, CancellationToken cancellationToken = default);
 
-The simplest possible receipt with one item and cash payment:
+ValueTask<Result<PrintResponse>> PrintReceiptAsync(
+    Receipt receipt, string? receiptNo, bool documentCanceled = false, CancellationToken cancellationToken = default);
+
+ValueTask<Result> ReceiptCancelAsync(CancellationToken cancellationToken = default);
+```
+
+| Parameter | Meaning |
+|---|---|
+| `receiptNo` (open) | `null` for a new sale. On a retry, the `DocumentNumber` saved from the previous attempt; the implementation uses it to detect that the document was in fact completed (`AlreadyPrintedError`). |
+| `receiptNo` (print) | The `DocumentNumber` returned by the open call. |
+| `documentCanceled` | The sale is being cancelled. Behaviour differs per implementation (see [Cancelled documents](#cancelled-documents)). |
+
+`ReceiptCancelAsync` cancels the currently open fiscal receipt on the printer.
+
+## The `Receipt` model
+
+Namespace `CronisNext.FiscalPrinter.Models`.
+
+| Property | Type | Notes |
+|---|---|---|
+| `Barcode` | `string` | **required**. Printed as a barcode at the end of the receipt. |
+| `TotalAmount` | `decimal` | **required**. Expected receipt total after discounts. |
+| `Items` | `List<Receipt.Item>` | Sold items. |
+| `Payments` | `List<Receipt.Payment>` | Payments, in the order they are sent. |
+| `Rounding` | `decimal` | Cash-rounding difference of the sale (see [Rounding](#rounding)). |
+| `TaxDiscounts` | `List<TaxDiscount>` | Discounts/surcharges applied per VAT letter on the subtotal. |
+| `NonFiscalRows` | `List<NonFiscalLine>` | Free text printed after the payments (see [Footer](#non-fiscal-rows-and-the-printed-footer)). |
+
+`Receipt.Item`
+
+| Property | Type | Notes |
+|---|---|---|
+| `ShortName` | `string` | **required**. Item name. |
+| `SalesUnitTypeCode` | `string` | **required**. Unit text, e.g. `"kg"`. Both implementations send `"db"` / `"darab"` (any case) as an empty unit, i.e. pieces. |
+| `Precision` | `int` | Decimal places of the quantity (for your own formatting; not sent to the printer). |
+| `Quantity` | `decimal` | Quantity sold. |
+| `GrossPrice` | `decimal` | Unit gross price. |
+| `GrossValue` | `decimal` | Line gross value. Not sent; the printer computes the line from price and quantity. |
+| `VatCode` | `string` | **required**. VAT letter as configured in the printer. |
+| `Cancelled` | `bool` | Voided line (see [Cancelled items](#cancelled-items)). |
+| `Discounts` | `List<Discount>` | Discounts/surcharges applied right after this item. |
+
+`Receipt.Payment`: `required decimal Amount`, `PaidMode PaidMode` (see [Payment Methods](Payment-Methods)).
+
+### Discounts (`Discount`, `DiscountMode`)
+
+| Property | Type |
+|---|---|
+| `DiscountMode` | `DiscountMode`: `AmountDiscount`, `AmountSurcharge`, `PercentageDiscount`, `PercentageSurcharge` |
+| `Amount` | `decimal` – money amount, or the percentage for the percentage modes |
+| `OriginalValue` | `decimal` |
+| `IsPercentage` | `bool` |
+| `Comment` | `string?` – text printed with the discount |
+
+Both implementations send `DiscountMode`, `Amount` and `Comment`. The legacy Aee implementation also prints `OriginalValue` followed by `%` in the discount text when `IsPercentage` is `true`; eFP ignores `IsPercentage` and `OriginalValue`.
+
+### Tax discounts (`TaxDiscount`, `TaxDiscountMode`)
+
+| Property | Type |
+|---|---|
+| `TaxDiscountMode` | `TaxAmountDiscount`, `TaxAmountSurcharge`, `TaxPercentageDiscount`, `TaxPercentageSurcharge` |
+| `Amount`, `OriginalValue`, `IsPercentage`, `Comment` | as for `Discount` |
+| `TaxLetter` | `string`, **required** – the VAT letter the discount applies to |
+| `Collector` | `string?`, default `"00"` – Aee sends it (empty becomes `"00"`); eFP does not send it |
+
+When `TaxDiscounts` is not empty, both implementations print a subtotal, then the tax discounts, then the final subtotal.
+
+## Example
+
+```csharp
+using CronisNext.FiscalPrinter.Enums;
+using CronisNext.FiscalPrinter.ErrorResults;
+using CronisNext.FiscalPrinter.Interfaces;
+using CronisNext.FiscalPrinter.Models;
+using FluentResults;
+
+public sealed class SaleService(IFiscalPrinterService printer)
+{
+    public async Task<Result<PrintResponse>> PrintSaleAsync(
+        Receipt receipt, string? savedDocumentNumber, CancellationToken ct)
+    {
+        // savedDocumentNumber is null for a new sale, or the number saved by a previous failed attempt.
+        var open = await printer.PrintReceiptOpenAsync(savedDocumentNumber, false, ct);
+        if (open.HasError<AlreadyPrintedError>())
+        {
+            // The previous attempt was completed on the printer: do not print it again.
+            return Result.Ok(new PrintResponse
+            {
+                DocumentNumber = savedDocumentNumber,
+                DocumentType = DocumentType.Normal,
+            });
+        }
+        if (open.IsFailed)
+            return open;
+
+        var documentNumber = open.Value.DocumentNumber;
+        // Persist documentNumber here so a retry after a crash can pass it to PrintReceiptOpenAsync.
+
+        var printed = await printer.PrintReceiptAsync(receipt, documentNumber, false, ct);
+        if (printed.IsFailed)
+            return printed; // retry later by calling PrintSaleAsync with documentNumber
+
+        if (printed.Value.ManualReprintRequired)
+        {
+            // eFP only: paper or cover problem at close - see Electronic-Receipts-and-Reprint.
+        }
+
+        return printed;
+    }
+}
+```
+
+Building the receipt:
 
 ```csharp
 var receipt = new Receipt
 {
-    Barcode = "TEST123456789",          // Unique tracking identifier
-    TotalAmount = 500.00m,              // 500 currency units total
-    Items = 
+    Barcode = "2611240001700",
+    TotalAmount = 1790m,
+    Items =
     [
         new Receipt.Item
         {
-            ShortName = "Test Product",  // Product name
-            SalesUnitTypeCode = "PCS",   // Unit of measure
-            Precision = 0,               // No decimal places for quantity
-            Quantity = 1,                // Sell 1 piece
-            GrossPrice = 500.00m,        // 500 per piece
-            GrossValue = 500.00m,        // 1 × 500 = 500
-            VatCode = "A"                // Standard VAT rate
-        }
-    ],
-    Payments = 
-    [
-        new Receipt.Payment
-        {
-            Amount = 500.00m,            // Customer pays 500
-            PaidMode = PaidMode.LocalCash // Cash payment
-        }
-    ]
-};
-
-var result = await _fiscalPrinter.PrintReceiptAsync(receipt, null, false, cancellationToken);
-```
-
-### Complete Receipt Example
-
-A more complex receipt with multiple items, discounts, and mixed payments:
-
-```csharp
-public async Task<Result<PrintResponse>> CreateSampleReceiptAsync(
-    CancellationToken cancellationToken)
-{
-    var receipt = new Receipt
-    {
-        Barcode = $"SAMPLE{DateTime.Now:yyyyMMddHHmmss}",
-        TotalAmount = 2350.00m,
-        Items = 
-        [
-            new Receipt.Item
-            {
-                ShortName = "Product A",
-                SalesUnitTypeCode = "PCS",
-                Precision = 0,
-                Quantity = 2,
-                GrossPrice = 500.00m,
-                GrossValue = 1000.00m,
-                VatCode = "A",
-                ProductCode = "PROD-A-001"
-            },
-            new Receipt.Item
-            {
-                ShortName = "Product B",
-                SalesUnitTypeCode = "PCS",
-                Precision = 0,
-                Quantity = 1,
-                GrossPrice = 750.00m,
-                GrossValue = 750.00m,
-                VatCode = "B",
-                ProductCode = "PROD-B-002",
-                Discounts = 
-                [
-                    new Discount 
-                    { 
-                        DiscountType = DiscountType.Amount, 
-                        Amount = 50.00m,
-                        Description = "Item discount"
-                    }
-                ]
-            },
-            new Receipt.Item
-            {
-                ShortName = "Product C",
-                SalesUnitTypeCode = "PCS",
-                Precision = 0,
-                Quantity = 3,
-                GrossPrice = 200.00m,
-                GrossValue = 600.00m,
-                VatCode = "C",
-                ProductCode = "PROD-C-003"
-            }
-        ],
-        Payments = 
-        [
-            new Receipt.Payment { Amount = 1500.00m, PaidMode = PaidMode.LocalCash },
-            new Receipt.Payment { Amount = 850.00m, PaidMode = PaidMode.CreditCard }
-        ]
-    };
-
-    return await _fiscalPrinter.PrintReceiptAsync(receipt, null, false, cancellationToken);
-}
-```
-
-## Item Configuration
-
-### Product Information
-
-Each receipt item requires specific product details:
-
-```csharp
-new Receipt.Item
-{
-    ShortName = "Example Product Name",     // Product name (max 40 characters)
-    SalesUnitTypeCode = "PCS",              // Unit: PCS, KG, L, M, etc.
-    Precision = 0,                          // Decimal places for quantity
-    Quantity = 2,                           // Quantity sold
-    GrossPrice = 450.00m,                   // Price per unit (including VAT)
-    GrossValue = 900.00m,                   // Extended total (Quantity × GrossPrice)
-    VatCode = "A",                          // VAT category
-    ProductCode = "SKU-12345"               // Optional SKU/barcode
-}
-```
-
-### Unit Types and Precision
-
-Common unit types and their typical precision settings:
-
-| Unit Code | Description | Precision | Example Quantity |
-|-----------|-------------|-----------|------------------|
-| **PCS** | Pieces/Items | 0 | 1, 2, 3 |
-| **KG** | Kilograms | 3 | 0.250, 1.500 |
-| **L** | Liters | 2 | 0.50, 1.00 |
-| **M** | Meters | 2 | 1.50, 2.25 |
-| **M2** | Square meters | 3 | 0.500, 12.750 |
-
-```csharp
-// Selling 1.250 kg of a product
-new Receipt.Item
-{
-    ShortName = "Bulk Product",
-    SalesUnitTypeCode = "KG",
-    Precision = 3,                  // 3 decimal places
-    Quantity = 1.250m,              // 1.250 kg
-    GrossPrice = 1000.00m,          // 1000 per kg
-    GrossValue = 1250.00m,          // 1.250 × 1000 = 1250
-    VatCode = "A"
-}
-```
-
-### VAT Categories
-
-Choose the appropriate VAT code for each item:
-
-```csharp
-// Standard rate items (highest rate)
-new Receipt.Item { VatCode = "A", /* electronics, general goods */ }
-
-// Reduced rate items (medium rate)  
-new Receipt.Item { VatCode = "B", /* books, services */ }
-
-// Essential goods (low rate)
-new Receipt.Item { VatCode = "C", /* food, necessities */ }
-
-// Tax-exempt items (0%)
-new Receipt.Item { VatCode = "D", /* exempt services */ }
-
-// Special/variable rates
-new Receipt.Item { VatCode = "E", /* custom rates */ }
-```
-
-## Discount Handling
-
-### Item-Level Discounts
-
-Apply discounts to individual items:
-
-```csharp
-new Receipt.Item
-{
-    ShortName = "Discounted Product",
-    SalesUnitTypeCode = "PCS",
-    Precision = 0,
-    Quantity = 1,
-    GrossPrice = 1000.00m,          // Original price
-    GrossValue = 800.00m,           // After discount: 1000 - 200 = 800
-    VatCode = "A",
-    Discounts = 
-    [
-        new Discount
-        {
-            DiscountType = DiscountType.Amount,
-            Amount = 200.00m,        // 200 discount
-            Description = "Special offer"
-        }
-    ]
-}
-```
-
-### Percentage Discounts
-
-```csharp
-new Discount
-{
-    DiscountType = DiscountType.Percentage,
-    Amount = 15.00m,                // 15% discount
-    Description = "Customer discount"
-}
-```
-
-### Receipt-Level Discounts
-
-Apply discounts to the entire receipt:
-
-```csharp
-var receipt = new Receipt
-{
-    // ... items and other properties
-    ReceiptDiscounts = 
-    [
-        new Discount
-        {
-            DiscountType = DiscountType.Amount,
-            Amount = 100.00m,
-            Description = "Store promotion"
-        }
-    ]
-};
-```
-
-## Payment Methods
-
-### Single Payment
-
-Most common scenario - customer pays with one method:
-
-```csharp
-Payments = 
-[
-    new Receipt.Payment 
-    { 
-        Amount = 1500.00m, 
-        PaidMode = PaidMode.LocalCash 
-    }
-]
-```
-
-### Multiple Payment Methods
-
-Customer pays with combination of payment methods:
-
-```csharp
-Payments = 
-[
-    new Receipt.Payment { Amount = 1000.00m, PaidMode = PaidMode.LocalCash },
-    new Receipt.Payment { Amount = 500.00m, PaidMode = PaidMode.CreditCard }
-]
-```
-
-### Foreign Currency Payments
-
-```csharp
-Payments = 
-[
-    new Receipt.Payment 
-    { 
-        Amount = 50.00m,                    // 50 EUR
-        PaidMode = PaidMode.ForeignCash     // Automatically converted
-    },
-    new Receipt.Payment 
-    { 
-        Amount = 500.00m,                   // Local currency remainder
-        PaidMode = PaidMode.LocalCash 
-    }
-]
-```
-
-### Custom Payment Methods
-
-```csharp
-// After configuring custom payment names
-await _fiscalPrinter.WriteCustomPaymentNameAsync([
-    "AFR", "Gift Card", "Store Credit", "Loyalty Points"
-], cancellationToken);
-
-// Use in receipt
-Payments = 
-[
-    new Receipt.Payment 
-    { 
-        Amount = 1000.00m, 
-        PaidMode = PaidMode.CustomPayment02  // "Gift Card"
-    }
-]
-```
-
-## Amount Calculations
-
-### Total Validation
-
-The receipt total must equal the sum of item values minus discounts:
-
-```csharp
-public decimal CalculateTotalAmount(List<Receipt.Item> items, List<Discount>? receiptDiscounts = null)
-{
-    var itemsTotal = items.Sum(item => item.GrossValue);
-    var receiptDiscountTotal = receiptDiscounts?.Sum(d => d.Amount) ?? 0;
-    
-    return itemsTotal - receiptDiscountTotal;
-}
-
-public bool ValidateReceiptTotals(Receipt receipt)
-{
-    var calculatedTotal = CalculateTotalAmount(receipt.Items, receipt.ReceiptDiscounts);
-    var paymentTotal = receipt.Payments.Sum(p => p.Amount);
-    
-    // Allow for small rounding differences
-    return Math.Abs(calculatedTotal - receipt.TotalAmount) < 0.01m &&
-           Math.Abs(paymentTotal - receipt.TotalAmount) < 0.01m;
-}
-```
-
-### Change Calculation
-
-When customer overpays, the system automatically handles change:
-
-```csharp
-var receipt = new Receipt
-{
-    TotalAmount = 1750.00m,             // Amount due
-    Payments = 
-    [
-        new Receipt.Payment 
-        { 
-            Amount = 2000.00m,           // Customer pays 2000
-            PaidMode = PaidMode.LocalCash 
-        }
-    ]
-    // Change of 250 will be calculated automatically
-};
-```
-
-## Real-World Examples
-
-### General Store Receipt
-
-```csharp
-var storeReceipt = new Receipt
-{
-    Barcode = $"STORE{DateTime.Now:yyyyMMddHHmmss}",
-    TotalAmount = 1840.00m,
-    Items = 
-    [
-        new Receipt.Item
-        {
-            ShortName = "Basic Item A",
-            SalesUnitTypeCode = "PCS",
-            Precision = 0,
-            Quantity = 2,
-            GrossPrice = 280.00m,
-            GrossValue = 560.00m,
-            VatCode = "C",
-            ProductCode = "ITEM-A-001"
+            ShortName = "Kenyér", SalesUnitTypeCode = "db",
+            Precision = 0, Quantity = 2, GrossPrice = 450m, GrossValue = 900m, VatCode = "B",
         },
         new Receipt.Item
         {
-            ShortName = "Standard Item B",
-            SalesUnitTypeCode = "PCS",
-            Precision = 0,
-            Quantity = 3,
-            GrossPrice = 320.00m,
-            GrossValue = 960.00m,
-            VatCode = "A",
-            ProductCode = "ITEM-B-002"
+            ShortName = "Sajt", SalesUnitTypeCode = "kg",
+            Precision = 3, Quantity = 0.5m, GrossPrice = 2000m, GrossValue = 1000m, VatCode = "C",
+            Discounts =
+            [
+                new Discount { DiscountMode = DiscountMode.AmountDiscount, Amount = 110m, Comment = "Akció" },
+            ],
         },
-        new Receipt.Item
-        {
-            ShortName = "Premium Item C",
-            SalesUnitTypeCode = "PCS",
-            Precision = 0,
-            Quantity = 1,
-            GrossPrice = 320.00m,
-            GrossValue = 320.00m,
-            VatCode = "A",
-            ProductCode = "ITEM-C-003"
-        }
     ],
-    Payments = 
-    [
-        new Receipt.Payment { Amount = 1840.00m, PaidMode = PaidMode.CreditCard }
-    ]
+    Payments = [new Receipt.Payment { Amount = 1790m, PaidMode = PaidMode.LocalCash }],
+    NonFiscalRows = [new NonFiscalLine { Line = "Hűségpontok: 17", Style = NonFiscalStyle.AlignCenter }],
 };
 ```
 
-### Service Receipt with Discounts
+VAT letters and amounts above are examples only; use the letters configured in your printer.
 
-```csharp
-var serviceReceipt = new Receipt
-{
-    Barcode = $"SERVICE{DateTime.Now:yyyyMMddHHmmss}",
-    TotalAmount = 1800.00m,             // After 10% discount
-    Items = 
-    [
-        new Receipt.Item
-        {
-            ShortName = "Service A",
-            SalesUnitTypeCode = "PCS",
-            Precision = 0,
-            Quantity = 2,
-            GrossPrice = 600.00m,
-            GrossValue = 1200.00m,
-            VatCode = "A"
-        },
-        new Receipt.Item
-        {
-            ShortName = "Service B",
-            SalesUnitTypeCode = "PCS",
-            Precision = 0,
-            Quantity = 1,
-            GrossPrice = 800.00m,
-            GrossValue = 800.00m,
-            VatCode = "A"
-        }
-    ],
-    ReceiptDiscounts = 
-    [
-        new Discount
-        {
-            DiscountType = DiscountType.Percentage,
-            Amount = 10.00m,            // 10% discount
-            Description = "Customer discount"
-        }
-    ],
-    Payments = 
-    [
-        new Receipt.Payment { Amount = 1800.00m, PaidMode = PaidMode.LocalCash }
-    ]
-};
+## Processing order
+
+Both implementations print in this order: items (each followed by its `Discounts`) → if `TaxDiscounts` exist: subtotal, tax discounts → subtotal → payments → `NonFiscalRows` block → fixed footer → `Barcode` → close.
+
+If any step before the close fails, the open receipt is cancelled on the printer and the errors are returned.
+
+### Cancelled items
+
+- **eFP**: items with `Cancelled == true` are skipped.
+- **Aee**: `Cancelled` is not evaluated; every entry of `Items` is sent. Remove voided lines yourself if you target Aee.
+
+### Rounding
+
+- **Aee**: if `Rounding < 0` and the last payment is not a cash mode (`LocalCash`, `ForeignCash`, `CustomForeignCurrency01`–`05`), a `LocalCash` payment of `0` is appended to the `Payments` list of the object you passed, before payments are sent.
+- **eFP**: `Rounding` is not used.
+
+### Non-fiscal rows and the printed footer
+
+If `NonFiscalRows` is not empty, both implementations print a 40-character dash separator, at most **194** rows, and another separator. Afterwards a fixed, centered footer is always printed:
+
+```
+KÖSZÖNJÜK A VÁSÁRLÁST!
+JÖJJÖN EL ÚJRA!
+SZINTÉZIS INFORMATIKAI ZRT.
+WWW.SZINTEZIS.HU
 ```
 
-### Mixed Payment Receipt
+The footer is not configurable. Line styles are described on [Non-Fiscal Documents](Non-Fiscal-Documents).
 
-```csharp
-var mixedPaymentReceipt = new Receipt
-{
-    Barcode = $"MIXED{DateTime.Now:yyyyMMddHHmmss}",
-    TotalAmount = 2500.00m,
-    Items = 
-    [
-        new Receipt.Item
-        {
-            ShortName = "Product X",
-            SalesUnitTypeCode = "PCS",
-            Precision = 0,
-            Quantity = 1,
-            GrossPrice = 1500.00m,
-            GrossValue = 1500.00m,
-            VatCode = "A",
-            ProductCode = "PROD-X-100"
-        },
-        new Receipt.Item
-        {
-            ShortName = "Product Y",
-            SalesUnitTypeCode = "PCS",
-            Precision = 0,
-            Quantity = 2,
-            GrossPrice = 500.00m,
-            GrossValue = 1000.00m,
-            VatCode = "B",
-            ProductCode = "PROD-Y-200"
-        }
-    ],
-    Payments = 
-    [
-        new Receipt.Payment { Amount = 1000.00m, PaidMode = PaidMode.LocalCash },
-        new Receipt.Payment { Amount = 1500.00m, PaidMode = PaidMode.CreditCard }
-    ]
-};
-```
+## Retry and `AlreadyPrintedError`
 
-## Error Handling
+Always keep the `DocumentNumber` returned by `PrintReceiptOpenAsync` until the sale is confirmed. If printing fails (timeout, power loss, paper out), repeat the whole flow and pass that number to `PrintReceiptOpenAsync`:
 
-### Common Receipt Errors
+- **Aee**: any open fiscal or non-fiscal document is cancelled first; then, if the saved number refers to a successfully printed sale, the open fails with `AlreadyPrintedError`. Also, if the close in `PrintReceiptAsync` fails but the passed `receiptNo` is found as completed on the printer, the call returns success.
+- **eFP**: a fiscal receipt that is still open is closed if it was interrupted, otherwise cancelled. Then the saved number is looked up; if that document is completed, the open fails with `AlreadyPrintedError`, otherwise a new receipt is opened. Cancelling an open eFP receipt creates no fiscal discrepancy, so replaying the whole document is the intended recovery.
 
-Handle typical receipt printing issues:
+`AlreadyPrintedError` means "the sale already exists" – treat it as success and do not print again.
 
-```csharp
-public async Task<Result<string>> PrintReceiptWithErrorHandlingAsync(
-    Receipt receipt, 
-    CancellationToken cancellationToken)
-{
-    // Validate receipt before printing
-    var validationResult = ValidateReceipt(receipt);
-    if (validationResult.IsFailed)
-    {
-        return Result.Fail(validationResult.Errors);
-    }
+## Cancelled documents
 
-    var result = await _fiscalPrinter.PrintReceiptAsync(receipt, null, false, cancellationToken);
+`documentCanceled` is passed when the sale must end as a cancelled document.
 
-    if (result.IsSuccess)
-    {
-        return Result.Ok(result.Value.ReceiptNo ?? "Unknown");
-    }
+| | Aee | eFP |
+|---|---|---|
+| `PrintReceiptOpenAsync(..., documentCanceled: true)` | Opens a receipt normally | Returns `Ok` immediately, nothing is sent to the printer |
+| `PrintReceiptAsync(..., documentCanceled: true)` | Prints items, payments, footer and barcode, then **cancels** the receipt instead of closing it; `NonFiscalRows` (with separators) are then printed as a separate non-fiscal document | Returns `Ok` immediately; no fiscal document is produced |
+| `IPrinterContext.OpenDrawerForCanceledDocuments` | `true` | `false` |
 
-    // Handle specific errors
-    if (result.HasError<PrinterCoverOpenError>())
-    {
-        return Result.Fail("Please close the printer cover and try again");
-    }
-    
-    if (result.HasError<PaperError>())
-    {
-        return Result.Fail("Please check paper supply and try again");
-    }
-    
-    if (result.HasError<FiscalDayNotOpenError>())
-    {
-        // Attempt to open day automatically
-        var openDayResult = await OpenFiscalDayAsync(cancellationToken);
-        if (openDayResult.IsSuccess)
-        {
-            // Retry the receipt
-            return await PrintReceiptWithErrorHandlingAsync(receipt, cancellationToken);
-        }
-    }
+`OpenDrawerForCanceledDocuments` tells the application whether to open the cash drawer after a cancelled sale (see [Cash Operations](Cash-Operations)).
 
-    return Result.Fail($"Receipt printing failed: {string.Join(", ", result.Errors)}");
-}
+## Output type (eFP)
 
-private Result ValidateReceipt(Receipt receipt)
-{
-    var errors = new List<string>();
+On eFP the receipt is opened with the current `IPrinterContext.OutputType` (`DocumentOutputType.Paper` or `Electronic`). After the close the response contains:
 
-    if (string.IsNullOrWhiteSpace(receipt.Barcode))
-        errors.Add("Receipt barcode is required");
+- `PrinterStatus` – the status read at close (also pushed into the context),
+- `ManualReprintRequired` – `true` when the output was **paper** and the printer reported a paper or cover problem at close. The sale is fiscally complete; the customer copy must be reprinted manually.
 
-    if (receipt.Items == null || !receipt.Items.Any())
-        errors.Add("Receipt must have at least one item");
+Aee always prints on paper, never sets `ManualReprintRequired`, and leaves `PrinterStatus` null. See [Electronic Receipts and Reprint](Electronic-Receipts-and-Reprint).
 
-    if (receipt.Payments == null || !receipt.Payments.Any())
-        errors.Add("Receipt must have at least one payment");
+## `PrintResponse`
 
-    if (!ValidateReceiptTotals(receipt))
-        errors.Add("Receipt totals do not balance");
+| Property | Value |
+|---|---|
+| `DocumentNumber` | `"CCCC/RRRRR"` (closure / receipt number). eFP returns the `receiptNo` you passed if not null, otherwise the number from the close; Aee returns the number reported by the printer at close. |
+| `ApNumber` | Apparatus (AP) number of the printer. |
+| `DocumentType` | `DocumentType.Normal` |
+| `ManualReprintRequired`, `PrinterStatus` | eFP only (see above). |
 
-    return errors.Any() ? Result.Fail(errors) : Result.Ok();
-}
+## Implementation notes
 
-private async Task<Result> OpenFiscalDayAsync(CancellationToken cancellationToken)
-{
-    return await _fiscalPrinter.PayInReceiptAsync([
-        new Tender { PaidMode = PaidMode.LocalCash, Amount = 0.00m }
-    ], "Day opening", cancellationToken);
-}
-```
+| Check | Aee | eFP |
+|---|---|---|
+| VAT letters | Item `VatCode` and `TaxLetter` must be `A`–`E`, else `InvalidVatCodeError` | Not validated by the library |
+| Fiscal day closed | `DayClosedError` (open and print) | Reported by the printer |
+| Display disconnected (not self-service) | `DisplayDisconnectedError` | `DisplayDisconnectedError` |
+| Cover open / paper problem before printing | `ClientError` with `CommandError` `"E234"` / `"E224"` | Reported by the printer |
+| Day open for more than 24 h | `SalesOver24HoursError` | Reported by the printer |
+| Print without open receipt | `FiscalReceiptNotOpenedError` | Reported by the printer |
+| Non-fiscal document open at print | `NonFiscalReceiptOpenedError` | – |
+| Open receipt cannot be cancelled at open | `AutomaticCancellationFailedError` | Errors of the cancel command |
+| Printer subtotal differs from `TotalAmount` | Receipt cancelled, `SubTotalMismatchError` | Not checked |
 
-## Best Practices
+Use `result.HasError<T>()` – errors are often nested inside `ClientError`. See [Error Handling](Error-Handling).
 
-### Receipt Design
+## Related pages
 
-1. **Keep product names under 40 characters** for proper printing
-2. **Use meaningful barcodes** with timestamps or counters
-3. **Validate totals** before printing
-4. **Handle precision correctly** for weight-based items
-
-### Performance
-
-1. **Pre-validate receipts** to avoid printer errors
-2. **Cache configuration data** (VAT rates, payment methods)
-3. **Use async operations** throughout
-4. **Implement retry logic** for transient errors
-
-### User Experience
-
-1. **Provide clear error messages** for common issues
-2. **Show progress indicators** during printing
-3. **Handle change calculations** transparently
-4. **Support receipt reprinting** when needed
-
-## Related Topics
-
-- **[Payment Methods](Payment-Methods)** - All 24 payment types
-- **[Currency Handling](Currency-Handling)** - Multi-currency transactions
-- **[Business Invoices](Business-Invoices)** - B2B transactions
-- **[Error Handling](Error-Handling)** - Comprehensive error management
-- **[API Reference](API-Reference)** - Complete Receipt model documentation
+- [Business Invoices](Business-Invoices)
+- [Payment Methods](Payment-Methods)
+- [Non-Fiscal Documents](Non-Fiscal-Documents)
+- [Electronic Receipts and Reprint](Electronic-Receipts-and-Reprint)
+- [Error Handling](Error-Handling)
+- [API Reference](API-Reference)

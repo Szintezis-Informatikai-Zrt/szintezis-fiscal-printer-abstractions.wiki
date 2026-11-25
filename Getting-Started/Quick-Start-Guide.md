@@ -1,487 +1,222 @@
 ﻿# Quick Start Guide
 
-Get up and running with the CronisNext Fiscal Printer Library in just a few minutes. This guide shows you how to print your first fiscal receipt.
+A minimal console program that initializes the printer, opens the fiscal day, prints a sales receipt, and prints an X and a Z report. It uses the **eFP** implementation; the differences for the legacy AEE implementation are called out where they matter.
 
 ## Prerequisites
 
-- ✅ [Installation & Setup](Installation-and-Setup) completed
-- ✅ FisCat printer service running
-- ✅ Basic understanding of dependency injection
+- [Installation & Setup](Installation-and-Setup) done: package feed configured, project targets `net10.0`.
+- An eFP endpoint reachable at `http://127.0.0.1:15001` (the default), or a FisCat AEE service at `http://127.0.0.1:15000` for the legacy implementation.
+- Packages: `Szintezis.FisCat.Aee.eFP` and `Microsoft.Extensions.Hosting`.
 
-## Your First Receipt
-
-### Step 1: Create a Basic Service
+## 1. Register the printer
 
 ```csharp
-public class ReceiptService
-{
-    private readonly IFiscalPrinterService _fiscalPrinter;
-    private readonly IPrinterContext _printerContext;
-    private readonly ILogger<ReceiptService> _logger;
+using CronisNext.FiscalPrinter.Contexts;
+using CronisNext.FiscalPrinter.Enums;
+using CronisNext.FiscalPrinter.ErrorResults;
+using CronisNext.FiscalPrinter.Interfaces;
+using CronisNext.FiscalPrinter.Models;
+using FluentResults;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Szintezis.FisCat.Aee.Efp;
 
-    public ReceiptService(
-        IFiscalPrinterService fiscalPrinter,
-        IPrinterContext printerContext,
-        ILogger<ReceiptService> logger)
-    {
-        _fiscalPrinter = fiscalPrinter;
-        _printerContext = printerContext;
-        _logger = logger;
-    }
+var builder = Host.CreateApplicationBuilder(args);
 
-    public async Task<Result<string>> PrintSimpleReceiptAsync(
-        CancellationToken cancellationToken = default)
-    {
-        // Ensure printer is initialized
-        await _printerContext.UntilInitialized(cancellationToken);
+// Every event published by the printer context arrives here (state changes, warnings, output type changes).
+builder.Services.AddEfpPrinter(sp => evt => Console.WriteLine($"[printer] {evt}"));
 
-        if (!_printerContext.Initialized || _printerContext.State != PrinterStatusType.Usable)
-        {
-            return Result.Fail("Printer is not ready for operations");
-        }
+using var host = builder.Build();
 
-        // Create a simple receipt
-        var receipt = new Receipt
-        {
-            Barcode = $"TEST{DateTime.Now:yyyyMMddHHmmss}",
-            TotalAmount = 1200.00m,
-            Items = 
-            [
-                new Receipt.Item
-                {
-                    ShortName = "Test Product A",
-                    SalesUnitTypeCode = "PCS",
-                    Precision = 0,
-                    Quantity = 2,
-                    GrossPrice = 400.00m,
-                    GrossValue = 800.00m,
-                    VatCode = "A"
-                },
-                new Receipt.Item
-                {
-                    ShortName = "Test Product B",
-                    SalesUnitTypeCode = "PCS", 
-                    Precision = 0,
-                    Quantity = 1,
-                    GrossPrice = 400.00m,
-                    GrossValue = 400.00m,
-                    VatCode = "B"
-                }
-            ],
-            Payments = 
-            [
-                new Receipt.Payment
-                {
-                    Amount = 1200.00m,
-                    PaidMode = PaidMode.LocalCash
-                }
-            ]
-        };
-
-        // Print the receipt
-        var result = await _fiscalPrinter.PrintReceiptAsync(
-            receipt, 
-            receiptNo: null,
-            canceled: false, 
-            cancellationToken);
-
-        if (result.IsSuccess)
-        {
-            var receiptNumber = result.Value.ReceiptNo ?? "Unknown";
-            _logger.LogInformation("✅ Receipt printed successfully: {ReceiptNumber}", receiptNumber);
-            return Result.Ok(receiptNumber);
-        }
-        else
-        {
-            var errors = string.Join(", ", result.Errors.Select(e => e.Message));
-            _logger.LogError("❌ Receipt printing failed: {Errors}", errors);
-            return Result.Fail(errors);
-        }
-    }
-}
+var printer = host.Services.GetRequiredService<IFiscalPrinterService>();
+var context = host.Services.GetRequiredService<IPrinterContext>();
+using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+var ct = cts.Token;
 ```
 
-### Step 2: Register the Service
+The printer address comes from the `EfpPrinterOptions` section of `appsettings.json` if present (see [Installation & Setup](Installation-and-Setup#configuration-appsettingsjson)).
+
+**Legacy AEE:** `using Szintezis.FisCat.Aee.Extensions;` and `builder.Services.AddFisCatPrinter(sp => evt => ...)`; the rest of the program is unchanged.
+
+## 2. Initialize and read the status
 
 ```csharp
-// In your DI configuration (Program.cs or Startup.cs)
-services.AddScoped<ReceiptService>();
+await printer.InitializeAsync(ct);
+await context.UntilInitialized(ct);   // completes when initialization succeeded OR failed
+
+if (!context.Initialized)
+{
+    Console.WriteLine($"Printer initialization failed, state: {context.State}");
+    return;
+}
+
+var status = await printer.RefreshStatusAsync(ct);
+if (status.IsFailed)
+{
+    Console.WriteLine($"Cannot read printer status: {string.Join("; ", status.Errors)}");
+    return;
+}
+
+Console.WriteLine($"State: {context.State}, day opened: {context.Status!.DayOpened}");
 ```
 
-### Step 3: Use the Service
+- **eFP:** `InitializeAsync` reads the printer status; on success the context is initialized and holds the real status.
+- **Legacy AEE:** `InitializeAsync` runs the registered [initialization plugins](Initialization-Plugins) and does **not** contact the printer. The context then holds an all-false placeholder status, which is why the explicit `RefreshStatusAsync` call above matters.
 
-#### In a Console Application
+Nothing polls the printer automatically; call `RefreshStatusAsync` whenever you need a fresh status (see [Status Monitoring](Status-Monitoring)).
+
+## 3. Open the fiscal day
+
+There is no separate "open day" method. `PayInReceiptAsync` opens the day with the given tenders as the opening cash when the day is closed (on an open day it records a normal pay-in):
 
 ```csharp
-// Program.cs
-var serviceProvider = app.Services;
-var receiptService = serviceProvider.GetRequiredService<ReceiptService>();
-
-try
+if (!context.Status!.DayOpened)
 {
-    var result = await receiptService.PrintSimpleReceiptAsync();
-    
-    if (result.IsSuccess)
+    var openDay = await printer.PayInReceiptAsync(
+        [new Tender { PaidMode = PaidMode.LocalCash, Amount = 20_000m }],
+        note: null,
+        ct);
+
+    if (openDay.IsFailed)
     {
-        Console.WriteLine($"🎉 Success! Receipt number: {result.Value}");
-    }
-    else
-    {
-        Console.WriteLine($"💥 Failed: {string.Join(", ", result.Errors)}");
-    }
-}
-catch (Exception ex)
-{
-    Console.WriteLine($"💥 Exception: {ex.Message}");
-}
-```
-
-#### In a Blazor Component
-
-```razor
-@page "/receipt-test"
-@inject ReceiptService ReceiptService
-@inject ILogger<ReceiptTestPage> Logger
-
-<h3>Receipt Test</h3>
-
-@if (IsLoading)
-{
-    <div class="alert alert-info">
-        <i class="fas fa-spinner fa-spin"></i> Printing receipt...
-    </div>
-}
-
-@if (!string.IsNullOrEmpty(ErrorMessage))
-{
-    <div class="alert alert-danger">
-        <strong>Error:</strong> @ErrorMessage
-    </div>
-}
-
-@if (!string.IsNullOrEmpty(SuccessMessage))
-{
-    <div class="alert alert-success">
-        <strong>Success:</strong> @SuccessMessage
-    </div>
-}
-
-<button class="btn btn-primary" @onclick="PrintReceiptAsync" disabled="@IsLoading">
-    <i class="fas fa-print"></i> Print Test Receipt
-</button>
-
-@code {
-    private bool IsLoading { get; set; }
-    private string? ErrorMessage { get; set; }
-    private string? SuccessMessage { get; set; }
-
-    private async Task PrintReceiptAsync()
-    {
-        try
-        {
-            IsLoading = true;
-            ErrorMessage = null;
-            SuccessMessage = null;
-            StateHasChanged();
-
-            var result = await ReceiptService.PrintSimpleReceiptAsync();
-
-            if (result.IsSuccess)
-            {
-                SuccessMessage = $"Receipt printed successfully! Number: {result.Value}";
-            }
-            else
-            {
-                ErrorMessage = string.Join(", ", result.Errors);
-            }
-        }
-        catch (Exception ex)
-        {
-            Logger.LogError(ex, "Exception during receipt printing");
-            ErrorMessage = "An unexpected error occurred";
-        }
-        finally
-        {
-            IsLoading = false;
-            StateHasChanged();
-        }
+        Console.WriteLine($"Opening the day failed: {string.Join("; ", openDay.Errors)}");
+        return;
     }
 }
 ```
 
-#### In a MAUI Page
+## 4. Print a receipt
 
-```csharp
-public partial class ReceiptTestPage : ContentPage
-{
-    private readonly ReceiptService _receiptService;
-
-    public ReceiptTestPage(ReceiptService receiptService)
-    {
-        InitializeComponent();
-        _receiptService = receiptService;
-    }
-
-    private async void OnPrintReceiptClicked(object sender, EventArgs e)
-    {
-        try
-        {
-            PrintButton.IsEnabled = false;
-            StatusLabel.Text = "Printing receipt...";
-
-            var result = await _receiptService.PrintSimpleReceiptAsync();
-
-            if (result.IsSuccess)
-            {
-                StatusLabel.Text = $"✅ Success! Receipt: {result.Value}";
-                StatusLabel.TextColor = Colors.Green;
-            }
-            else
-            {
-                StatusLabel.Text = $"❌ Failed: {string.Join(", ", result.Errors)}";
-                StatusLabel.TextColor = Colors.Red;
-            }
-        }
-        catch (Exception ex)
-        {
-            StatusLabel.Text = $"💥 Exception: {ex.Message}";
-            StatusLabel.TextColor = Colors.Red;
-        }
-        finally
-        {
-            PrintButton.IsEnabled = true;
-        }
-    }
-}
-```
-
-## Understanding the Receipt Structure
-
-### Required Properties
-
-Every receipt must have these essential properties:
+A sales receipt is printed in two calls on the **same** service instance: `PrintReceiptOpenAsync` opens the fiscal receipt and returns its number, `PrintReceiptAsync` adds items, payments and closes it.
 
 ```csharp
 var receipt = new Receipt
 {
-    // Unique identifier for tracking
-    Barcode = "TEST123456789",
-    
-    // Must equal sum of item values
-    TotalAmount = 1000.00m,
-    
-    // At least one item
-    Items = [ /* items */ ],
-    
-    // Payment total must equal TotalAmount  
-    Payments = [ /* payments */ ]
-};
-```
-
-### Item Properties
-
-Each item requires:
-
-```csharp
-new Receipt.Item
-{
-    ShortName = "Example Product",         // Display name (required)
-    SalesUnitTypeCode = "PCS",            // Unit: PCS, KG, L, etc.
-    Precision = 0,                        // Decimal places for quantity
-    Quantity = 1,                         // Amount sold
-    GrossPrice = 100.00m,                 // Price per unit (with VAT)
-    GrossValue = 100.00m,                 // Extended total (Quantity × GrossPrice)
-    VatCode = "A"                         // Tax category: A, B, C, D, E
-}
-```
-
-### VAT Codes
-
-| Code | Typical Rate | Usage |
-|------|-------------|-------|
-| **A** | 27% | Standard rate goods |
-| **B** | 18% | Reduced rate items |
-| **C** | 5% | Essential goods (food, medicine) |
-| **D** | 0% | Tax-exempt items |
-| **E** | Special | Custom/variable rates |
-
-### Payment Methods
-
-Most common payment types:
-
-```csharp
-// Cash payment
-new Receipt.Payment 
-{ 
-    Amount = 1000.00m, 
-    PaidMode = PaidMode.LocalCash 
-}
-
-// Card payment
-new Receipt.Payment 
-{ 
-    Amount = 1000.00m, 
-    PaidMode = PaidMode.CreditCard 
-}
-
-// Foreign currency (Euro)
-new Receipt.Payment 
-{ 
-    Amount = 25.00m,        // 25 EUR
-    PaidMode = PaidMode.ForeignCash 
-}
-```
-
-## Common Patterns
-
-### Multi-Item Receipt
-
-```csharp
-var receipt = new Receipt
-{
-    Barcode = $"MULTI{DateTime.Now:yyyyMMddHHmmss}",
-    TotalAmount = 1850.00m,
-    Items = 
+    Barcode = "000123456789",        // printed as a barcode at the end of the receipt
+    TotalAmount = 1_500m,
+    Items =
     [
         new Receipt.Item
         {
-            ShortName = "Product A",
-            SalesUnitTypeCode = "PCS",
-            Precision = 0,
+            ShortName = "Coffee",
+            SalesUnitTypeCode = "db",
             Quantity = 2,
-            GrossPrice = 300.00m,
-            GrossValue = 600.00m,
-            VatCode = "C"
+            GrossPrice = 500m,
+            GrossValue = 1_000m,
+            VatCode = "C",           // VAT letter as configured in the printer
         },
         new Receipt.Item
         {
-            ShortName = "Product B",
-            SalesUnitTypeCode = "PCS", 
-            Precision = 0,
-            Quantity = 3,
-            GrossPrice = 250.00m,
-            GrossValue = 750.00m,
-            VatCode = "C"
-        },
-        new Receipt.Item
-        {
-            ShortName = "Product C",
-            SalesUnitTypeCode = "PCS",
-            Precision = 0,
+            ShortName = "Croissant",
+            SalesUnitTypeCode = "db",
             Quantity = 1,
-            GrossPrice = 500.00m,
-            GrossValue = 500.00m,
-            VatCode = "A"
-        }
+            GrossPrice = 500m,
+            GrossValue = 500m,
+            VatCode = "C",
+        },
     ],
-    Payments = 
-    [
-        new Receipt.Payment { Amount = 1850.00m, PaidMode = PaidMode.LocalCash }
-    ]
+    Payments = [new Receipt.Payment { Amount = 1_500m, PaidMode = PaidMode.LocalCash }],
 };
-```
 
-### Mixed Payment Methods
-
-```csharp
-var receipt = new Receipt
+var sale = await PrintSaleAsync(printer, receipt, ct);
+if (sale.IsSuccess)
 {
-    Barcode = $"MIXED{DateTime.Now:yyyyMMddHHmmss}",
-    TotalAmount = 2000.00m,
-    Items = [ /* items totaling 2000 */ ],
-    Payments = 
-    [
-        new Receipt.Payment { Amount = 1200.00m, PaidMode = PaidMode.LocalCash },
-        new Receipt.Payment { Amount = 800.00m, PaidMode = PaidMode.CreditCard }
-    ]
-};
-```
+    Console.WriteLine($"Printed {sale.Value.DocumentNumber} on AP {sale.Value.ApNumber}");
 
-## Error Handling
-
-Always handle potential errors:
-
-```csharp
-var result = await _fiscalPrinter.PrintReceiptAsync(receipt, null, false, cancellationToken);
-
-if (result.IsSuccess)
-{
-    // Success - receipt printed
-    var receiptNumber = result.Value.ReceiptNo;
-    Console.WriteLine($"Receipt printed: {receiptNumber}");
+    if (sale.Value.ManualReprintRequired)
+        Console.WriteLine("The receipt is fiscally closed, but the paper copy failed. Fix the paper/cover and reprint.");
 }
 else
 {
-    // Handle specific errors
-    foreach (var error in result.Errors)
-    {
-        if (error is PrinterCoverOpenError)
-        {
-            Console.WriteLine("Please close the printer cover");
-        }
-        else if (error is PaperError)
-        {
-            Console.WriteLine("Please check paper supply");
-        }
-        else
-        {
-            Console.WriteLine($"Error: {error.Message}");
-        }
-    }
+    Console.WriteLine($"Receipt failed: {string.Join("; ", sale.Errors)}");
 }
 ```
 
-## Next Steps
+The print helper retries once and uses the document number to avoid printing the same sale twice:
 
-Now that you can print basic receipts, explore these topics:
+```csharp
+static async Task<Result<PrintResponse>> PrintSaleAsync(
+    IFiscalPrinterService printer, Receipt receipt, CancellationToken ct)
+{
+    string? documentNumber = null;   // in a real application, persist this with the sale
+    Result<PrintResponse> result = Result.Fail<PrintResponse>("Not attempted.");
 
-### Core Concepts
-- **[Fundamental Concepts](Fundamental-Concepts)** - Fiscal day lifecycle and document types
-- **[Payment Methods](Payment-Methods)** - All 24 payment types and configuration
+    for (var attempt = 1; attempt <= 2; attempt++)
+    {
+        // On a retry, pass the number of the previous attempt.
+        var open = await printer.PrintReceiptOpenAsync(documentNumber, cancellationToken: ct);
 
-### Document Types
-- **[Business Invoices](Business-Invoices)** - B2B transactions with customer data
-- **[Returns & Storno](Returns-and-Storno)** - Handle refunds and cancellations
+        if (open.HasError<AlreadyPrintedError>())
+        {
+            // The previous attempt was completed by the printer: treat as success.
+            return Result.Ok(new PrintResponse { DocumentNumber = documentNumber, DocumentType = DocumentType.Normal });
+        }
 
-### System Management
-- **[Status Monitoring](Status-Monitoring)** - Monitor printer health
-- **[Error Handling](Error-Handling)** - Comprehensive error management
+        if (open.IsFailed)
+            return open;   // printer not ready (day closed, paper, cover, connection, ...)
 
-### Integration
-- **[Blazor Integration](Blazor-Integration)** - Web application patterns
-- **[MAUI Integration](MAUI-Integration)** - Mobile and desktop apps
+        documentNumber = open.Value.DocumentNumber ?? documentNumber;   // "CCCC/RRRRR"
 
-## Troubleshooting Quick Start
+        result = await printer.PrintReceiptAsync(receipt, documentNumber, cancellationToken: ct);
+        if (result.IsSuccess)
+            return result;
+    }
 
-### Receipt Won't Print
+    return result;
+}
+```
 
-1. **Check printer status**:
-   ```csharp
-   await _fiscalPrinter.RefreshStatusAsync(cancellationToken);
-   var state = _printerContext.State;
-   var status = _printerContext.Status;
-   ```
+How the retry behaves:
 
-2. **Verify fiscal day is open**:
-   ```csharp
-   if (_printerContext.Status?.DayOpened != true)
-   {
-       // Need to open day with pay-in
-       await _fiscalPrinter.PayInReceiptAsync([
-           new Tender { PaidMode = PaidMode.LocalCash, Amount = 10000.00m }
-       ], "Opening amount", cancellationToken);
-   }
-   ```
+- If an item, payment or other step fails before the receipt is closed, the implementation cancels the open receipt and returns the errors; the next attempt replays the whole receipt.
+- **Legacy AEE:** when `receiptNo` is passed to `PrintReceiptOpenAsync`, it always checks whether that document was completed and returns `AlreadyPrintedError` if so. `PrintReceiptAsync` also checks `TotalAmount` against the printer's subtotal (`SubTotalMismatchError`) and only accepts VAT codes `A`-`E` (`InvalidVatCodeError`).
+- **eFP:** a receipt still open on the printer is closed (if interrupted) or cancelled. Then, when `receiptNo` is passed, that document is looked up and `AlreadyPrintedError` is returned if it completed. To check a past receipt explicitly, use `IsDocumentSuccessfullyPrintedAsync` (see [Sales Receipts](Sales-Receipts)).
+- **eFP:** the receipt is issued on paper or electronically according to `context.OutputType` (default `Electronic`). Call `context.SetOutputType(DocumentOutputType.Paper)` before opening to force paper. See [Electronic Receipts and Reprint](Electronic-Receipts-and-Reprint).
 
-3. **Check totals match**:
-   ```csharp
-   var itemTotal = receipt.Items.Sum(i => i.GrossValue);
-   var paymentTotal = receipt.Payments.Sum(p => p.Amount);
-   
-   if (Math.Abs(itemTotal - paymentTotal) > 0.01m)
-   {
-       // Totals don't match
-   }
-   ```
+## 5. X report and Z report
 
-For more help, see the [Troubleshooting Guide](Troubleshooting-Guide).
+```csharp
+// X report (daily report, the day stays open)
+var x = await printer.PrintCashierReportAsync(ct);
+if (x.IsFailed)
+    Console.WriteLine($"X report failed: {string.Join("; ", x.Errors)}");
+
+// Z report: closes the fiscal day
+var z = await printer.PrintCloseDayAsync(ct);
+if (z.IsFailed)
+    Console.WriteLine($"Z report failed: {string.Join("; ", z.Errors)}");
+```
+
+## 6. Handling failures
+
+Every operation returns a FluentResults `Result` / `Result<T>`; expected printer problems are failures, not exceptions. Printer-specific errors are often wrapped in a `ClientError`, so check with `HasError<T>()`, which also searches nested reasons:
+
+```csharp
+static void Report(ResultBase result)
+{
+    if (result.IsSuccess)
+        return;
+
+    if (result.HasError<DayClosedError>())
+        Console.WriteLine("The fiscal day is closed. Open it with PayInReceiptAsync.");
+    else if (result.HasError<DisplayDisconnectedError>())
+        Console.WriteLine("The customer display is disconnected.");
+    else if (result.HasError<CommandError>(out var commandErrors))
+        foreach (var error in commandErrors)
+            Console.WriteLine($"Printer error {error.ResponseCode}: {error.ResponseMessage}");
+    else
+        Console.WriteLine(string.Join("; ", result.Errors));
+}
+```
+
+Which concrete error type a given failure produces depends on the implementation; see [Error Handling](Error-Handling) and [Printer Implementations](Printer-Implementations).
+
+Exceptions are still possible for programming errors (for example invalid arguments) and for cancellation via the `CancellationToken`.
+
+## Next steps
+
+- [Core Architecture](Core-Architecture) - service, context, events, keyed registration
+- [Sales Receipts](Sales-Receipts) - discounts, tax discounts, non-fiscal rows, cancelled documents
+- [Cash Operations](Cash-Operations) - pay-in, pay-out, re-opening the day
+- [Reporting and Compliance](Reporting-and-Compliance) - reports and reading documents
+- [Error Handling](Error-Handling)

@@ -1,715 +1,225 @@
 ﻿# Returns and Storno
 
-Returns and Storno operations handle **transaction corrections** and **customer refunds** with different use cases and regulatory requirements. Understanding when to use each type is crucial for proper fiscal compliance and customer service.
+Two fiscal documents correct earlier sales:
 
-## Overview of Correction Types
+| | Return (`DocumentType.Return`) | Storno (`DocumentType.Storno`) |
+|---|---|---|
+| Model | `ReturnReceipt` | `StornoReceipt` |
+| Methods | `PrintReturnOpenAsync` + `PrintReturnAsync` | `PrintStornoAsync` (single call) |
+| Reference to the original document | Optional (`OriginalDocument`); without it an unreferenced return is opened | Required (`ApNumber`, `ReceiptDate`, `ReceiptNo`, `OriginalDocumentType`) |
+| Reason | `string ReturnReason` | `string StornoReason` (default `"Other"`) |
+| Refund | `Tenders` | `Tenders` |
 
-```mermaid
-graph TD
-    A[Transaction Corrections] --> B[Returns]
-    A --> C[Storno]
-    
-    B --> D[Customer Returns Goods]
-    B --> E[Merchandise Refunds]
-    B --> F[Defective Products]
-    
-    C --> G[Document Cancellation]
-    C --> H[Compliance Corrections]
-    C --> I[Same-Day Corrections]
-```
+Both are always printed on **paper**, on eFP as well.
 
-### Key Differences
-
-| Aspect | Returns | Storno |
-|--------|---------|--------|
-| **Purpose** | Merchandise returns with refunds | Document cancellations for compliance |
-| **Timing** | Any time after original sale | Typically same fiscal day |
-| **Items** | Specific returned items | Entire document cancellation |
-| **Customer** | Gets refund for returned goods | Correction for regulatory compliance |
-| **Reference** | Original receipt required | Original document details required |
-
-## Return Receipts
-
-**Return receipts** handle customer merchandise returns with proper refund processing:
-
-### Return Receipt Structure
+## Methods
 
 ```csharp
-public class ReturnReceipt
-{
-    public decimal TotalAmount { get; set; }               // Total refund amount (typically negative)
-    public string ReturnReason { get; set; }               // Reason for return
-    public Customer? Customer { get; set; }                // Customer information (optional)
-    public OriginalDocument OriginalDocument { get; set; } // Reference to original receipt
-    public List<Item> Items { get; set; }                  // Items being returned
-    public List<Tender> Tenders { get; set; }              // Refund methods
-    
-    public class Item
-    {
-        public int Index { get; set; }                     // Position in original receipt
-        public string ShortName { get; set; }              // Product name
-        public string SalesUnitTypeCode { get; set; }      // Unit of measure
-        public decimal Quantity { get; set; }              // Quantity being returned
-        public decimal GrossPrice { get; set; }            // Original unit price
-        public string? ProductCode { get; set; }           // Product SKU (if available)
-        public string VatCode { get; set; }                // VAT category
-    }
-}
+ValueTask<Result<PrintResponse>> PrintReturnOpenAsync(
+    string? receiptNo, ReturnReceipt returnReceipt, CancellationToken cancellationToken = default);
 
-public class OriginalDocument
-{
-    public string ReceiptNo { get; set; }                  // Original receipt number
-    public DateOnly ReceiptDate { get; set; }              // Original transaction date
-    public decimal OriginalAmount { get; set; }            // Original total amount
-    // Additional reference fields as needed
-}
+ValueTask<Result<PrintResponse>> PrintReturnAsync(
+    ReturnReceipt returnReceipt, string? receiptNo, CancellationToken cancellationToken = default);
+
+ValueTask<Result<PrintResponse>> PrintStornoAsync(
+    StornoReceipt stornoReceipt, CancellationToken cancellationToken = default);
 ```
 
-### Return Processing Workflow
+Note the parameter order: `PrintReturnOpenAsync(receiptNo, returnReceipt)` but `PrintReturnAsync(returnReceipt, receiptNo)`.
+
+## Models
+
+### `ReturnReceipt`
+
+| Property | Type | Notes |
+|---|---|---|
+| `TotalAmount` | `decimal` | **required** |
+| `ReturnReason` | `string` | **required** (see [Reasons](#reasons)) |
+| `Customer` | `Customer` | **required**; sent in the return header |
+| `OriginalDocument` | `OriginalDocument?` | Reference to the sale being returned; `null` = unreferenced return |
+| `Items` | `List<ReturnReceipt.Item>` | Returned items |
+| `Tenders` | `List<Tender>` | How the refund is paid (`PaidMode`, `Amount`) |
+| `Rounding` | `decimal` | Used by Aee only |
+| `NonFiscalRows` | `List<NonFiscalLine>` | Printed by Aee only |
+
+`ReturnReceipt.Item`: `required ShortName`, `required SalesUnitTypeCode`, `Quantity`, `GrossPrice`, `required ProductCode`, `required VatCode`. Use positive quantities and prices; the implementations print them as return lines.
+
+### `OriginalDocument`
+
+| Property | Type |
+|---|---|
+| `APNumber` | `string`, **required** – AP number of the printer that issued the original |
+| `ReceiptDate` | `DateOnly`, **required** |
+| `OriginalDocumentType` | `OriginalDocumentType`, **required** – `FiscalReceipt` or `SimplifiedInvoice` |
+| `ReceiptNo` | `string`, **required** – `"CCCC/RRRRR"` (closure / receipt number) |
+
+### `StornoReceipt`
+
+| Property | Type | Notes |
+|---|---|---|
+| `ApNumber` | `string` | **required** – AP number of the original document |
+| `ReceiptNo` | `string` | **required** – `"CCCC/RRRRR"` |
+| `ReceiptDate` | `DateOnly` | Default: today |
+| `OriginalDocumentType` | `OriginalDocumentType` | Default: `FiscalReceipt` |
+| `StornoReason` | `string` | Default `"Other"` |
+| `Customer` | `Customer` | **required** |
+| `Tenders` | `List<Tender>` | Refund payments (replaces the removed `Amount` property) |
+| `Items` | `List<Invoice.Item>` | Lines being reversed (eFP only) |
+| `TaxDiscounts` | `List<TaxDiscount>` | eFP only |
+| `NonFiscalRows` | `List<NonFiscalLine>` | Aee only |
+
+## Reasons
+
+`ReturnReceipt.ReturnReason` and `StornoReceipt.StornoReason` are strings. The enums `ReturnReason` (`FaultyGoods` 1, `PurchaseCanceled` 2, `Other` 3) and `StornoReason` (`Other` 0, `PurchaseCanceled` 1, `BadInput` 2, `BadPayment` 3, `ProductOutOfStock` 4, `BadDocumentType` 5, `AbortPaying` 6, `BadCustomerData` 7, `TestPurchases` 8) define the values the printer understands. Pass the enum name, e.g. `nameof(ReturnReason.FaultyGoods)` or `StornoReason.BadInput.ToString()`, or its number.
+
+| Input | Aee | eFP |
+|---|---|---|
+| Enum name (any case) or number | Used | Used |
+| Empty | `Other` | `Other` |
+| Any other text | `Other` | Return: text starting with `3` followed by free text is sent as is, anything else throws `ArgumentException`. Storno: text starting with `0` is sent as is, other text is sent as `Other` (`0`) followed by the text. |
+
+## Return flow
 
 ```csharp
-public class ReturnProcessingService
+using CronisNext.FiscalPrinter.Enums;
+using CronisNext.FiscalPrinter.Interfaces;
+using CronisNext.FiscalPrinter.Models;
+using FluentResults;
+
+public static async Task<Result<PrintResponse>> PrintReturnAsync(
+    IFiscalPrinterService printer, CancellationToken ct)
 {
-    private readonly IFiscalPrinterService _fiscalPrinter;
-    private readonly IReceiptLookupService _receiptLookup;
-    private readonly ILogger<ReturnProcessingService> _logger;
-
-    public async Task<Result<PrintResponse>> ProcessCustomerReturnAsync(
-        CustomerReturnRequest request,
-        CancellationToken cancellationToken)
+    var returnReceipt = new ReturnReceipt
     {
-        try
+        TotalAmount = 900m,
+        ReturnReason = nameof(ReturnReason.FaultyGoods),
+        Customer = new Customer { CustomerName = "Kiss Anna", PostCode = "1111", City = "Budapest" },
+        OriginalDocument = new OriginalDocument
         {
-            _logger.LogInformation("Processing return for receipt: {OriginalReceiptNo}", 
-                request.OriginalReceiptNumber);
-
-            // Step 1: Validate original receipt
-            var originalReceipt = await ValidateOriginalReceiptAsync(
-                request.OriginalReceiptNumber, cancellationToken);
-            if (originalReceipt.IsFailed)
-            {
-                return Result.Fail(originalReceipt.Errors);
-            }
-
-            // Step 2: Validate return items
-            var itemValidation = ValidateReturnItems(request.ReturnItems, originalReceipt.Value);
-            if (itemValidation.IsFailed)
-            {
-                return Result.Fail(itemValidation.Errors);
-            }
-
-            // Step 3: Calculate refund amount
-            var refundAmount = CalculateRefundAmount(request.ReturnItems);
-
-            // Step 4: Create return receipt
-            var returnReceipt = new ReturnReceipt
-            {
-                TotalAmount = refundAmount,
-                ReturnReason = request.ReturnReason,
-                Customer = request.Customer,
-                OriginalDocument = new OriginalDocument
-                {
-                    ReceiptNo = request.OriginalReceiptNumber,
-                    ReceiptDate = originalReceipt.Value.Date,
-                    OriginalAmount = originalReceipt.Value.TotalAmount
-                },
-                Items = request.ReturnItems.Select(MapToReturnItem).ToList(),
-                Tenders = 
-                [
-                    new Tender 
-                    { 
-                        PaidMode = PaidMode.LocalCash, 
-                        Amount = refundAmount 
-                    }
-                ]
-            };
-
-            // Step 5: Print return receipt
-            var printResult = await _fiscalPrinter.PrintReturnAsync(
-                returnReceipt, null, false, cancellationToken);
-
-            if (printResult.IsSuccess)
-            {
-                _logger.LogInformation("Return processed successfully: {ReturnReceiptNo}", 
-                    printResult.Value.ReceiptNo);
-            }
-
-            return printResult;
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Exception during return processing");
-            return Result.Fail($"Return processing failed: {ex.Message}");
-        }
-    }
-
-    private ReturnReceipt.Item MapToReturnItem(ReturnItemInfo item)
-    {
-        return new ReturnReceipt.Item
-        {
-            Index = item.OriginalLineIndex,
-            ShortName = item.ProductName,
-            SalesUnitTypeCode = item.Unit,
-            Quantity = item.ReturnQuantity,
-            GrossPrice = item.OriginalUnitPrice,
-            ProductCode = item.ProductCode,
-            VatCode = item.VatCategory
-        };
-    }
-
-    private decimal CalculateRefundAmount(List<ReturnItemInfo> returnItems)
-    {
-        return returnItems.Sum(item => item.ReturnQuantity * item.OriginalUnitPrice);
-    }
-}
-```
-
-### Return Validation
-
-```csharp
-public async Task<Result<OriginalReceiptInfo>> ValidateOriginalReceiptAsync(
-    string receiptNumber,
-    CancellationToken cancellationToken)
-{
-    // Parse receipt number format "CCCC/RRRRR"
-    if (!TryParseReceiptNumber(receiptNumber, out var closureNumber, out var receiptNum))
-    {
-        return Result.Fail("Invalid receipt number format. Expected: CCCC/RRRRR");
-    }
-
-    // Read original receipt from fiscal printer
-    var receiptResult = await _fiscalPrinter.ReadReceiptAsync(
-        ReceiptModes.SaleReceipt, closureNumber, receiptNum, cancellationToken);
-
-    if (receiptResult.IsFailed)
-    {
-        return Result.Fail($"Cannot find original receipt: {receiptNumber}");
-    }
-
-    // Parse receipt data
-    var receiptInfo = ParseReceiptData(receiptResult.Value);
-    
-    // Validate receipt is eligible for returns
-    if (receiptInfo.Date < DateOnly.FromDateTime(DateTime.Now.AddDays(-30)))
-    {
-        return Result.Fail("Receipt is too old for returns (30-day limit)");
-    }
-
-    return Result.Ok(receiptInfo);
-}
-
-public Result ValidateReturnItems(
-    List<ReturnItemInfo> returnItems, 
-    OriginalReceiptInfo originalReceipt)
-{
-    var validationErrors = new List<string>();
-
-    foreach (var returnItem in returnItems)
-    {
-        // Find corresponding item in original receipt
-        var originalItem = originalReceipt.Items.FirstOrDefault(i => 
-            i.LineIndex == returnItem.OriginalLineIndex);
-
-        if (originalItem == null)
-        {
-            validationErrors.Add($"Item at line {returnItem.OriginalLineIndex} not found in original receipt");
-            continue;
-        }
-
-        // Validate return quantity
-        if (returnItem.ReturnQuantity <= 0)
-        {
-            validationErrors.Add($"Return quantity must be positive for item: {returnItem.ProductName}");
-        }
-
-        if (returnItem.ReturnQuantity > originalItem.Quantity)
-        {
-            validationErrors.Add($"Cannot return more than originally purchased for item: {returnItem.ProductName}");
-        }
-
-        // Validate prices match
-        if (Math.Abs(returnItem.OriginalUnitPrice - originalItem.UnitPrice) > 0.01m)
-        {
-            validationErrors.Add($"Price mismatch for item: {returnItem.ProductName}");
-        }
-    }
-
-    return validationErrors.Any() ? Result.Fail(validationErrors) : Result.Ok();
-}
-```
-
-## Storno Receipts
-
-**Storno receipts** handle document cancellations for compliance and regulatory corrections:
-
-### Storno Receipt Structure
-
-```csharp
-public class StornoReceipt
-{
-    public string ApNumber { get; set; }                   // Original fiscal memory number
-    public string ReceiptNo { get; set; }                  // Original receipt number
-    public DateOnly ReceiptDate { get; set; }              // Original receipt date
-    public OriginalReceiptType OriginalReceiptType { get; set; } // Type of original document
-    public decimal Amount { get; set; }                    // Amount to cancel
-    public string StornoReason { get; set; }               // Reason for cancellation
-    public Customer? Customer { get; set; }                // Customer information (optional)
-}
-
-public enum OriginalReceiptType
-{
-    FiscalReceipt,                                         // Standard receipt
-    Invoice,                                               // Business invoice
-    EmptiesTicket                                          // Container deposit ticket
-}
-```
-
-### Storno Processing
-
-```csharp
-public class StornoProcessingService
-{
-    public async Task<Result<PrintResponse>> ProcessStornoAsync(
-        StornoRequest request,
-        CancellationToken cancellationToken)
-    {
-        try
-        {
-            _logger.LogInformation("Processing storno for document: {DocumentNumber}", 
-                request.OriginalDocumentNumber);
-
-            // Step 1: Validate storno eligibility
-            var validation = await ValidateStornoEligibilityAsync(request, cancellationToken);
-            if (validation.IsFailed)
-            {
-                return Result.Fail(validation.Errors);
-            }
-
-            // Step 2: Create storno receipt
-            var stornoReceipt = new StornoReceipt
-            {
-                ApNumber = request.ApNumber,
-                ReceiptNo = request.OriginalDocumentNumber,
-                ReceiptDate = request.OriginalDate,
-                OriginalReceiptType = request.DocumentType,
-                Amount = request.CancellationAmount,
-                StornoReason = request.StornoReason,
-                Customer = request.Customer
-            };
-
-            // Step 3: Print storno receipt
-            var printResult = await _fiscalPrinter.PrintStornoAsync(stornoReceipt, cancellationToken);
-
-            if (printResult.IsSuccess)
-            {
-                _logger.LogInformation("Storno processed successfully: {StornoReceiptNo}", 
-                    printResult.Value.ReceiptNo);
-            }
-
-            return printResult;
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Exception during storno processing");
-            return Result.Fail($"Storno processing failed: {ex.Message}");
-        }
-    }
-
-    private async Task<Result> ValidateStornoEligibilityAsync(
-        StornoRequest request,
-        CancellationToken cancellationToken)
-    {
-        var validationErrors = new List<string>();
-
-        // Validate timing (typically same fiscal day)
-        if (request.OriginalDate != DateOnly.FromDateTime(DateTime.Today))
-        {
-            validationErrors.Add("Storno typically only allowed for same-day transactions");
-        }
-
-        // Validate cancellation amount
-        if (request.CancellationAmount <= 0)
-        {
-            validationErrors.Add("Cancellation amount must be positive");
-        }
-
-        // Validate reason
-        if (string.IsNullOrWhiteSpace(request.StornoReason))
-        {
-            validationErrors.Add("Storno reason is required");
-        }
-
-        // Additional business-specific validations
-        var businessValidation = await ValidateBusinessRulesAsync(request, cancellationToken);
-        if (businessValidation.IsFailed)
-        {
-            validationErrors.AddRange(businessValidation.Errors);
-        }
-
-        return validationErrors.Any() ? Result.Fail(validationErrors) : Result.Ok();
-    }
-}
-```
-
-### Storno Reasons
-
-Common reasons for storno operations:
-
-```csharp
-public static class StornoReasons
-{
-    public const string OperatorError = "Operator error";
-    public const string SystemError = "System malfunction";
-    public const string CustomerCancellation = "Customer cancellation";
-    public const string ComplianceCorrection = "Compliance correction";
-    public const string DuplicateTransaction = "Duplicate transaction";
-    public const string IncorrectAmount = "Incorrect amount";
-    public const string IncorrectCustomer = "Incorrect customer data";
-    public const string TechnicalIssue = "Technical issue";
-}
-
-public class StornoRequest
-{
-    public string ApNumber { get; set; }
-    public string OriginalDocumentNumber { get; set; }
-    public DateOnly OriginalDate { get; set; }
-    public OriginalReceiptType DocumentType { get; set; }
-    public decimal CancellationAmount { get; set; }
-    public string StornoReason { get; set; }
-    public Customer? Customer { get; set; }
-}
-```
-
-## Practical Examples
-
-### Customer Return Scenario
-
-```csharp
-public async Task<Result<PrintResponse>> ProcessDefectiveProductReturnAsync(
-    string originalReceiptNumber,
-    string productCode,
-    int defectiveQuantity,
-    Customer customer,
-    CancellationToken cancellationToken)
-{
-    var returnRequest = new CustomerReturnRequest
-    {
-        OriginalReceiptNumber = originalReceiptNumber,
-        ReturnReason = "Defective product",
-        Customer = customer,
-        ReturnItems = 
+            APNumber = "A12345678",
+            ReceiptDate = new DateOnly(2026, 11, 20),
+            OriginalDocumentType = OriginalDocumentType.FiscalReceipt,
+            ReceiptNo = "0042/00017",
+        },
+        Items =
         [
-            new ReturnItemInfo
+            new ReturnReceipt.Item
             {
-                ProductCode = productCode,
-                ProductName = "Defective Product",
-                ReturnQuantity = defectiveQuantity,
-                OriginalLineIndex = 1,     // Assuming first item
-                OriginalUnitPrice = 1000.00m,  // Price from original receipt
-                Unit = "PCS",
-                VatCategory = "A"
-            }
-        ]
+                ShortName = "Kenyér", SalesUnitTypeCode = "db", ProductCode = "1001",
+                Quantity = 2, GrossPrice = 450m, VatCode = "B",
+            },
+        ],
+        Tenders = [new Tender { PaidMode = PaidMode.LocalCash, Amount = 900m }],
     };
 
-    return await ProcessCustomerReturnAsync(returnRequest, cancellationToken);
+    // Use the same IFiscalPrinterService instance for both calls (required by eFP).
+    var open = await printer.PrintReturnOpenAsync(null, returnReceipt, ct);
+    if (open.IsFailed)
+        return open;
+
+    return await printer.PrintReturnAsync(returnReceipt, open.Value.DocumentNumber, ct);
 }
 ```
 
-### Same-Day Correction Storno
+The AP number, document number and VAT letter are example values.
+
+### Unreferenced return
+
+If `OriginalDocument` is `null`, `PrintReturnOpenAsync` fills it in (on the object you passed) with the printer's own AP number, today's date, `FiscalReceipt` and receipt number `"0001/00001"`.
+
+### eFP specifics
+
+- `PrintReturnOpenAsync(null, …)` cancels an open fiscal receipt, then opens the return and returns its `DocumentNumber`. If the printer returns no number, the call fails.
+- `OriginalDocument.ReceiptNo` must have the form `"CCCC/RRRRR"`; otherwise an `ArgumentException` is thrown.
+- `PrintReturnAsync(returnReceipt, documentNumber)` continues the return only if **this service instance** opened that number. `IFiscalPrinterService` is registered as transient, so keep the instance you used for the open. Otherwise it fails with "cannot be safely resumed" and sends nothing.
+- `PrintReturnAsync(returnReceipt, null)` opens and prints in one call. This variant does not cancel an open receipt first, and with `OriginalDocument == null` it sends a placeholder reference instead of the printer's AP number. Prefer the two-step flow.
+- `Items` must not be empty: with no items the return is opened but not closed.
+- `PrintReturnOpenAsync(savedNumber, …)` never opens a new return: it fails with `AlreadyPrintedError` if the saved return was completed, otherwise with "cannot be safely resumed". A half-printed return cannot be resumed after a restart; check it and handle it manually.
+- `Rounding` and `NonFiscalRows` are ignored; no footer and no barcode are printed.
+- Refund amounts are sent as absolute values.
+
+### Aee specifics
+
+- `PrintReturnOpenAsync` performs the usual pre-checks (`DayClosedError`, `DisplayDisconnectedError`, cover/paper `CommandError` `"E234"`/`"E224"`, `SalesOver24HoursError`), cancels open documents, and ignores the `receiptNo` argument.
+- If `OriginalDocument.APNumber` is the printer's own AP number, the return is opened without a fiscal reference and the original reference (`NY`/`SZ`, AP number, receipt number) is written into the customer comment.
+- `PrintReturnAsync` requires an open return (`FiscalReceiptNotOpenedError`); there is no one-call variant.
+- After the items, the printer subtotal must equal `Math.Abs(TotalAmount)`, otherwise the return is cancelled and `SubTotalMismatchError` is returned.
+- `NonFiscalRows` are printed between separators (max 194 rows). No fixed footer and no barcode are printed.
+- `Rounding < 0` with a non-cash last tender appends a `LocalCash` tender of `0` (as on [sales receipts](Sales-Receipts#rounding)); `Tenders` must not be empty in that case.
+- The response's `DocumentNumber` is the `receiptNo` you pass to `PrintReturnAsync`, so pass the number returned by the open.
+- If the close fails and the document cannot be confirmed as completed, the return is cancelled but the call still returns success. Confirm critical returns with `IsDocumentSuccessfullyPrintedAsync` (`DocumentReadMode.Return`), see [Reporting and Compliance](Reporting-and-Compliance).
+
+## Storno
 
 ```csharp
-public async Task<Result<PrintResponse>> CorrectOperatorErrorAsync(
-    string receiptNumber,
-    decimal incorrectAmount,
-    string apNumber,
-    CancellationToken cancellationToken)
+var storno = new StornoReceipt
 {
-    var stornoRequest = new StornoRequest
-    {
-        ApNumber = apNumber,
-        OriginalDocumentNumber = receiptNumber,
-        OriginalDate = DateOnly.FromDateTime(DateTime.Today),  // Same day
-        DocumentType = OriginalReceiptType.FiscalReceipt,
-        CancellationAmount = incorrectAmount,
-        StornoReason = StornoReasons.OperatorError,
-        Customer = null  // No customer info needed for operator error
-    };
+    ApNumber = "A12345678",
+    ReceiptNo = "0042/00017",
+    ReceiptDate = new DateOnly(2026, 11, 24),
+    OriginalDocumentType = OriginalDocumentType.FiscalReceipt,
+    StornoReason = nameof(StornoReason.BadInput),
+    Customer = new Customer(),
+    Tenders = [new Tender { PaidMode = PaidMode.LocalCash, Amount = 1790m }],
+    Items =
+    [
+        new Invoice.Item
+        {
+            ShortName = "Kenyér", ProductCode = "1001", SalesUnitTypeCode = "db",
+            Quantity = 2, GrossPrice = 450m, GrossValue = 900m, VatCode = "B",
+        },
+        new Invoice.Item
+        {
+            ShortName = "Sajt", ProductCode = "2001", SalesUnitTypeCode = "kg",
+            Quantity = 0.5m, GrossPrice = 2000m, GrossValue = 1000m, VatCode = "C",
+            Discounts = [new Discount { DiscountMode = DiscountMode.AmountDiscount, Amount = 110m }],
+        },
+    ],
+};
 
-    return await ProcessStornoAsync(stornoRequest, cancellationToken);
+var result = await printer.PrintStornoAsync(storno, ct);
+if (result.IsFailed)
+{
+    // inspect result.Errors
 }
 ```
 
-### Exchange Transaction
+### eFP
 
-For customer exchanges (return + new sale):
+- Cancels an open fiscal receipt, then sends the storno header (original AP number, date, document type, receipt number, reason, customer).
+- Prints the non-cancelled `Items` (absolute values, as return lines) with their discounts; if `TaxDiscounts` exist, a subtotal and the tax discounts.
+- Closes with `Tenders` (absolute amounts). `NonFiscalRows` are ignored.
 
-```csharp
-public async Task<Result<ExchangeResult>> ProcessExchangeTransactionAsync(
-    ExchangeRequest request,
-    CancellationToken cancellationToken)
-{
-    var result = new ExchangeResult();
+### Aee
 
-    try
-    {
-        // Step 1: Process return for original items
-        var returnResult = await ProcessCustomerReturnAsync(request.ReturnRequest, cancellationToken);
-        if (returnResult.IsFailed)
-        {
-            return Result.Fail($"Return processing failed: {returnResult.Errors}");
-        }
-        result.ReturnReceiptNo = returnResult.Value.ReceiptNo;
+- `ApNumber` must equal the printer's AP number, otherwise `BadAPNumberError`: the original must have been issued by the same printer.
+- `ReceiptNo` must be exactly 10 characters with `/` at position 5 (`"CCCC/RRRRR"`), otherwise `BadReceiptNoError`; non-numeric parts give `ReceiptNumberError`.
+- Usual pre-checks (`DayClosedError`, `DisplayDisconnectedError`, cover/paper, `SalesOver24HoursError`); open documents are cancelled first (`AutomaticCancellationFailedError` if that fails).
+- `NonFiscalRows` (max 194, with separators) are sent before the storno document is opened.
+- The storno is printed from the header and `Tenders`; `Items` and `TaxDiscounts` are not used.
 
-        // Step 2: Process new sale for replacement items
-        var newSaleResult = await _salesService.ProcessSaleAsync(request.NewSaleRequest, cancellationToken);
-        if (newSaleResult.IsFailed)
-        {
-            return Result.Fail($"New sale processing failed: {newSaleResult.Errors}");
-        }
-        result.NewSaleReceiptNo = newSaleResult.Value.ReceiptNo;
+## Customer data on returns and storno
 
-        // Step 3: Calculate net amount difference
-        result.NetAmountDifference = request.NewSaleRequest.TotalAmount - request.ReturnRequest.TotalRefund;
-        
-        if (result.NetAmountDifference > 0)
-        {
-            result.AdditionalPaymentRequired = result.NetAmountDifference;
-        }
-        else if (result.NetAmountDifference < 0)
-        {
-            result.RefundToCustomer = Math.Abs(result.NetAmountDifference);
-        }
+Both implementations send a tax number only if `Customer.TaxRefNum` contains exactly 11 digits **and** the original document is a `SimplifiedInvoice`. Otherwise a non-empty `TaxRefNum` is written into the comment as `Adószám: …`.
 
-        _logger.LogInformation("Exchange completed: Return {ReturnReceipt}, New Sale {NewSaleReceipt}", 
-            result.ReturnReceiptNo, result.NewSaleReceiptNo);
+## Paper and cover errors at close (eFP)
 
-        return Result.Ok(result);
-    }
-    catch (Exception ex)
-    {
-        _logger.LogError(ex, "Exception during exchange transaction");
-        return Result.Fail($"Exchange transaction failed: {ex.Message}");
-    }
-}
+For returns and storno, eFP treats the close errors `F224` (paper) and `F234` (cover) as **fiscally completed**: the call returns `Ok` with `ManualReprintRequired = true` and `PrinterStatus.PaperError` / `PrinterCover` set. Do not print the document again; reprint the paper copy instead (see [Electronic Receipts and Reprint](Electronic-Receipts-and-Reprint)). Any other close error is returned as a failure.
 
-public class ExchangeResult
-{
-    public string? ReturnReceiptNo { get; set; }
-    public string? NewSaleReceiptNo { get; set; }
-    public decimal NetAmountDifference { get; set; }
-    public decimal AdditionalPaymentRequired { get; set; }
-    public decimal RefundToCustomer { get; set; }
-}
-```
+## `PrintResponse`
 
-## Error Handling
+| Property | Return | Storno |
+|---|---|---|
+| `DocumentNumber` | `"CCCC/RRRRR"` of the return | `"CCCC/RRRRR"` of the storno |
+| `ApNumber` | AP number | AP number |
+| `InvoiceNo` | eFP: set when the original is a `SimplifiedInvoice` | eFP: same |
+| `DocumentType` | `Return` | `Storno` |
+| `ManualReprintRequired`, `PrinterStatus` | eFP only | eFP only |
 
-### Return and Storno Error Handling
+## Related pages
 
-```csharp
-public async Task<Result<PrintResponse>> SafeReturnProcessingAsync(
-    CustomerReturnRequest request,
-    CancellationToken cancellationToken)
-{
-    try
-    {
-        var result = await ProcessCustomerReturnAsync(request, cancellationToken);
-
-        if (result.IsSuccess)
-        {
-            return result;
-        }
-
-        // Handle specific return errors
-        if (result.HasError<BadReceiptNoError>())
-        {
-            return Result.Fail("Invalid receipt number. Please verify the original receipt number.");
-        }
-
-        if (result.HasError<BadClosureNumberError>())
-        {
-            return Result.Fail("Receipt not found. The receipt may be from a different fiscal period.");
-        }
-
-        if (result.HasError<ReceiptNumberError>())
-        {
-            return Result.Fail("Receipt number format error. Use format CCCC/RRRRR.");
-        }
-
-        // Generic error handling
-        var errorMessage = string.Join(", ", result.Errors.Select(e => e.Message));
-        return Result.Fail($"Return processing failed: {errorMessage}");
-    }
-    catch (Exception ex)
-    {
-        _logger.LogError(ex, "Exception during return processing");
-        return Result.Fail($"Return processing exception: {ex.Message}");
-    }
-}
-```
-
-## Integration Examples
-
-### Blazor Return Form
-
-```razor
-@page "/returns/process"
-@inject ReturnProcessingService ReturnService
-
-<h3>Process Customer Return</h3>
-
-<EditForm Model="ReturnModel" OnValidSubmit="ProcessReturnAsync">
-    <DataAnnotationsValidator />
-    
-    <div class="card mb-3">
-        <div class="card-header">Original Receipt Information</div>
-        <div class="card-body">
-            <div class="row">
-                <div class="col-md-6">
-                    <label>Original Receipt Number *</label>
-                    <InputText @bind-Value="ReturnModel.OriginalReceiptNumber" 
-                              class="form-control" placeholder="CCCC/RRRRR" />
-                    <ValidationMessage For="@(() => ReturnModel.OriginalReceiptNumber)" />
-                </div>
-                <div class="col-md-6">
-                    <label>Return Reason *</label>
-                    <InputSelect @bind-Value="ReturnModel.ReturnReason" class="form-control">
-                        <option value="">Select reason...</option>
-                        <option value="Defective product">Defective product</option>
-                        <option value="Wrong size">Wrong size</option>
-                        <option value="Customer changed mind">Customer changed mind</option>
-                        <option value="Not as described">Not as described</option>
-                    </InputSelect>
-                </div>
-            </div>
-        </div>
-    </div>
-
-    <div class="card mb-3">
-        <div class="card-header">
-            Return Items
-            <button type="button" class="btn btn-sm btn-primary float-end" @onclick="AddReturnItem">
-                Add Item
-            </button>
-        </div>
-        <div class="card-body">
-            @foreach (var item in ReturnModel.ReturnItems.Select((item, index) => new { item, index }))
-            {
-                <div class="row mb-2">
-                    <div class="col-md-3">
-                        <label>Product Name</label>
-                        <InputText @bind-Value="item.item.ProductName" class="form-control" />
-                    </div>
-                    <div class="col-md-2">
-                        <label>Quantity to Return</label>
-                        <InputNumber @bind-Value="item.item.ReturnQuantity" class="form-control" />
-                    </div>
-                    <div class="col-md-2">
-                        <label>Original Price</label>
-                        <InputNumber @bind-Value="item.item.OriginalUnitPrice" class="form-control" />
-                    </div>
-                    <div class="col-md-2">
-                        <label>Refund Amount</label>
-                        <input class="form-control" readonly 
-                               value="@((item.item.ReturnQuantity * item.item.OriginalUnitPrice).ToString("N2"))" />
-                    </div>
-                    <div class="col-md-3">
-                        <button type="button" class="btn btn-danger btn-sm mt-4" 
-                                @onclick="() => RemoveReturnItem(item.index)">
-                            Remove
-                        </button>
-                    </div>
-                </div>
-            }
-        </div>
-    </div>
-
-    <button type="submit" class="btn btn-primary" disabled="@IsProcessing">
-        @if (IsProcessing)
-        {
-            <i class="fas fa-spinner fa-spin"></i> Processing Return...
-        }
-        else
-        {
-            <i class="fas fa-undo"></i> Process Return
-        }
-    </button>
-</EditForm>
-
-@code {
-    private CustomerReturnModel ReturnModel { get; set; } = new();
-    private bool IsProcessing { get; set; }
-
-    private async Task ProcessReturnAsync()
-    {
-        IsProcessing = true;
-        
-        try
-        {
-            var request = new CustomerReturnRequest
-            {
-                OriginalReceiptNumber = ReturnModel.OriginalReceiptNumber,
-                ReturnReason = ReturnModel.ReturnReason,
-                ReturnItems = ReturnModel.ReturnItems
-            };
-
-            var result = await ReturnService.ProcessCustomerReturnAsync(request, CancellationToken.None);
-            
-            if (result.IsSuccess)
-            {
-                await ShowSuccessMessage($"Return processed: {result.Value.ReceiptNo}");
-                ReturnModel = new(); // Reset form
-            }
-            else
-            {
-                await ShowErrorMessage(string.Join(", ", result.Errors));
-            }
-        }
-        finally
-        {
-            IsProcessing = false;
-        }
-    }
-
-    private void AddReturnItem()
-    {
-        ReturnModel.ReturnItems.Add(new ReturnItemInfo());
-    }
-
-    private void RemoveReturnItem(int index)
-    {
-        ReturnModel.ReturnItems.RemoveAt(index);
-    }
-}
-```
-
-## Best Practices
-
-### Returns Processing
-
-1. **Validation**: Always validate original receipts before processing returns
-2. **Time Limits**: Implement reasonable return time limits (e.g., 30 days)
-3. **Item Tracking**: Track returned items for inventory management
-4. **Receipt Reference**: Maintain clear references to original transactions
-
-### Storno Operations
-
-1. **Timing**: Prefer same-day storno for compliance corrections
-2. **Documentation**: Require clear reasons for all storno operations
-3. **Authorization**: Implement approval workflow for storno operations
-4. **Audit Trail**: Maintain complete audit trail for all corrections
-
-### Error Prevention
-
-1. **Pre-validation**: Validate all data before processing
-2. **User Training**: Train staff on proper return and storno procedures
-3. **Business Rules**: Implement clear business rules for returns and corrections
-4. **Error Recovery**: Have procedures for handling processing failures
-
-## Related Topics
-
-- **[Sales Receipts](Sales-Receipts)** - Original transaction processing
-- **[Business Invoices](Business-Invoices)** - B2B transaction corrections
-- **[Error Handling](Error-Handling)** - Comprehensive error management
-- **[Fundamental Concepts](Fundamental-Concepts)** - Document types and lifecycle
+- [Sales Receipts](Sales-Receipts)
+- [Business Invoices](Business-Invoices)
+- [Empties Tickets](Empties-Tickets)
+- [Reporting and Compliance](Reporting-and-Compliance)
+- [Error Handling](Error-Handling)

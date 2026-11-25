@@ -1,331 +1,307 @@
 ﻿# Installation & Setup
 
-This guide walks you through installing and configuring the CronisNext Fiscal Printer Library in your .NET application.
+This page covers which packages to install, how to reach the package feed, and how to register a printer implementation in a .NET dependency injection container.
 
-## Package Requirements
+## Requirements
 
-The library requires two NuGet packages for complete functionality:
+- **.NET 10** (`net10.0`). All three packages target `net10.0` only; there are no .NET 8/9 or .NET Standard builds.
+- A host with `Microsoft.Extensions.DependencyInjection`, **logging** and **configuration** (the generic host, ASP.NET Core and MAUI all provide these).
+- For actually printing: a running FisCat AEE service (legacy implementation) or an eFP endpoint (eFP implementation) reachable over HTTP.
+
+## Packages
+
+| Package | Contents | Source |
+|---|---|---|
+| `CronisNext.FiscalPrinter.Abstractions` | Interfaces, models, enums, error types and events | Open source (this repository). Ships XML docs. |
+| `Szintezis.FisCat.Aee` | Legacy FisCat AEE implementation | Closed source, `.nupkg` only |
+| `Szintezis.FisCat.Aee.eFP` | FisCat AEE **eFP** implementation (supports electronic receipts) | Closed source, `.nupkg` only |
+
+All three are currently version **2.0.0**. Each implementation depends on the Abstractions package of the same version, so referencing an implementation brings the Abstractions in transitively.
+
+Which one to reference:
+
+- **Application code only programs against interfaces** (e.g. a shared library): reference `CronisNext.FiscalPrinter.Abstractions` only.
+- **The host that talks to the printer**: reference one implementation (or both, see [Registering both implementations](#registering-both-implementations)). See [Printer Implementations](Printer-Implementations) for how to choose.
+
+Dependencies pulled in transitively:
+
+| Package | Dependencies |
+|---|---|
+| Abstractions | FluentResults 4.0.0 |
+| `Szintezis.FisCat.Aee` | FluentResults 4.0.0, FluentValidation 12.1.1, FluentValidation.DependencyInjectionExtensions 12.1.1, Microsoft.Extensions.Http 10.0.1, Microsoft.Extensions.DependencyInjection.Abstractions 10.0.1, OpenTelemetry.Api 1.14.0 |
+| `Szintezis.FisCat.Aee.eFP` | Microsoft.Extensions.Http 10.0.1, Microsoft.Extensions.DependencyInjection.Abstractions 10.0.1 |
+
+## Package feed (GitHub Packages)
+
+The packages are published to GitHub Packages of the `Szintezis-Informatikai-Zrt` organization:
+
+```
+https://nuget.pkg.github.com/Szintezis-Informatikai-Zrt/index.json
+```
+
+GitHub Packages requires authentication **even for reading**. Create a GitHub personal access token (classic) with the `read:packages` scope.
+
+### Option A: `nuget.config` next to your solution
 
 ```xml
-<!-- Abstraction layer - Main API -->
-<PackageReference Include="CronisNext.FiscalPrinter.Abstractions" Version="1.0.0" />
-
-<!-- FisCat printer implementation -->
-<PackageReference Include="Szintezis.FisCat.Aee" Version="1.0.0" />
+<?xml version="1.0" encoding="utf-8"?>
+<configuration>
+  <packageSources>
+    <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />
+    <add key="szintezis" value="https://nuget.pkg.github.com/Szintezis-Informatikai-Zrt/index.json" />
+  </packageSources>
+  <packageSourceCredentials>
+    <szintezis>
+      <add key="Username" value="YOUR_GITHUB_USERNAME" />
+      <add key="ClearTextPassword" value="%GITHUB_PACKAGES_TOKEN%" />
+    </szintezis>
+  </packageSourceCredentials>
+</configuration>
 ```
 
-### Package Overview
+Set the `GITHUB_PACKAGES_TOKEN` environment variable (locally and in CI) instead of committing the token.
 
-- **CronisNext.FiscalPrinter.Abstractions**: Contains all interfaces, models, and enums you'll interact with
-- **Szintezis.FisCat.Aee**: Provides the concrete implementation for FisCat printer hardware
+### Option B: the `dotnet` CLI
 
-## Dependency Injection Setup
-
-### Basic Configuration
-
-Register the fiscal printer services in your application startup:
-
-```csharp
-using Szintezis.FisCat.Aee.Extensions;
-
-// Configure services
-services.AddFisCatPrinter(
-    fisCatUri: new Uri("http://localhost:8080"), // FisCat printer endpoint
-    eventPublisherConfiguration: sp => obj => { 
-        // Handle fiscal printer events (optional)
-        Console.WriteLine($"Fiscal Event: {obj}");
-    }
-);
+```bash
+dotnet nuget add source "https://nuget.pkg.github.com/Szintezis-Informatikai-Zrt/index.json" \
+  --name szintezis \
+  --username YOUR_GITHUB_USERNAME \
+  --password YOUR_TOKEN \
+  --store-password-in-clear-text
 ```
 
-### Advanced Configuration
+This writes the source into your user-level NuGet configuration.
 
-For production environments with custom event handling:
+## Package references
 
-```csharp
-services.AddFisCatPrinter(
-    fisCatUri: new Uri("http://192.168.1.100:8080"),
-    eventPublisherConfiguration: sp => obj => 
-    {
-        var logger = sp.GetRequiredService<ILogger<FiscalPrinterEvents>>();
-        var eventAggregator = sp.GetRequiredService<IEventAggregator>();
-        
-        logger.LogInformation("Fiscal printer event: {Event}", obj);
-        
-        // Publish to event aggregator for real-time UI updates
-        eventAggregator.PublishAsync(new FiscalPrinterEvent { Data = obj });
-    }
-);
+```xml
+<ItemGroup>
+  <!-- eFP implementation (brings the Abstractions transitively) -->
+  <PackageReference Include="Szintezis.FisCat.Aee.eFP" Version="2.0.0" />
+
+  <!-- or the legacy implementation -->
+  <!-- <PackageReference Include="Szintezis.FisCat.Aee" Version="2.0.0" /> -->
+</ItemGroup>
 ```
 
-### What Gets Registered
+A library that only uses the interfaces:
 
-The registration automatically configures:
-
-| Service | Type | Description |
-|---------|------|-------------|
-| `IFiscalPrinterService` | Scoped | Main API interface with telemetry |
-| `IPrinterContext` | Singleton | Centralized state manager |
-| `HttpClient` | - | Configured for printer communication |
-| Validation Services | - | Input validation and instrumentation |
-
-## Platform-Specific Setup
-
-### Blazor Server
-
-```csharp
-// Program.cs
-var builder = WebApplication.CreateBuilder(args);
-
-builder.Services.AddRazorPages();
-builder.Services.AddServerSideBlazor();
-
-// Add fiscal printer services
-builder.Services.AddFisCatPrinter(
-    new Uri(builder.Configuration.GetConnectionString("FisCatPrinter")!),
-    eventPublisherConfiguration: sp => obj => 
-    {
-        var hubContext = sp.GetRequiredService<IHubContext<FiscalPrinterHub>>();
-        hubContext.Clients.All.SendAsync("FiscalPrinterEvent", obj);
-    });
-
-var app = builder.Build();
-
-// Configure pipeline
-app.UseStaticFiles();
-app.UseRouting();
-app.MapBlazorHub();
-app.MapHub<FiscalPrinterHub>("/fiscalprinter-hub");
-app.MapFallbackToPage("/_Host");
-
-app.Run();
+```xml
+<PackageReference Include="CronisNext.FiscalPrinter.Abstractions" Version="2.0.0" />
 ```
 
-### MAUI
+## Registration
+
+Both implementations expose one extension method on `IServiceCollection`.
+
+### eFP
 
 ```csharp
-// MauiProgram.cs
-public static class MauiProgram
+// namespace Szintezis.FisCat.Aee.Efp
+public static IServiceCollection AddEfpPrinter(
+    this IServiceCollection services,
+    Func<IServiceProvider, Action<object>> eventPublisherConfiguration,
+    Action<EfpPrinterOptions, IServiceProvider>? configureAction = null,
+    Action<EfpPrinterOptions, IServiceProvider>? postConfigureAction = null,
+    object? serviceKey = null);
+
+// namespace Szintezis.FisCat.Aee.Efp.Configuration
+public sealed class EfpPrinterOptions
 {
-    public static MauiApp CreateMauiApp()
-    {
-        var builder = MauiApp.CreateBuilder();
-        builder
-            .UseMauiApp<App>()
-            .ConfigureFonts(fonts =>
-            {
-                fonts.AddFont("OpenSans-Regular.ttf", "OpenSansRegular");
-            });
-
-        builder.Services.AddMauiBlazorWebView();
-
-        // Platform-specific fiscal printer configuration
-        #if WINDOWS
-        builder.Services.AddFisCatPrinter(
-            fisCatUri: new Uri("http://localhost:8080"),
-            eventPublisherConfiguration: sp => obj => 
-            {
-                var logger = sp.GetRequiredService<ILogger<MauiProgram>>();
-                logger.LogInformation("Fiscal printer event: {Event}", obj);
-            });
-        #elif ANDROID
-        // Android-specific configuration
-        builder.Services.AddAndroidFiscalPrinterServices();
-        #endif
-
-        return builder.Build();
-    }
+    public Uri PrinterUri { get; set; } = new("http://127.0.0.1:15001");
+    public DocumentOutputType PaymentMovementReceiptOutputType { get; set; } = DocumentOutputType.Paper;
 }
 ```
 
-### Console Application
+`PaymentMovementReceiptOutputType` controls whether pay-in, pay-out, other pay-in/pay-out and change-payment receipts are printed on paper or issued electronically. Sales receipts and invoices use `IPrinterContext.OutputType` instead (see [Electronic Receipts and Reprint](Electronic-Receipts-and-Reprint)).
+
+### Legacy AEE
 
 ```csharp
-// Program.cs
+// namespace Szintezis.FisCat.Aee.Extensions
+public static IServiceCollection AddFisCatPrinter(
+    this IServiceCollection serviceCollection,
+    Func<IServiceProvider, Action<object>> eventPublisherConfiguration,
+    Action<FisCatPrinterOptions, IServiceProvider>? configureAction = null,
+    Action<FisCatPrinterOptions, IServiceProvider>? postConfigureAction = null,
+    object? serviceKey = null);
+
+public sealed class FisCatPrinterOptions
+{
+    public Uri BaseAddress { get; set; } = new Uri("http://127.0.0.1:15000");
+}
+```
+
+### Parameters
+
+| Parameter | Meaning |
+|---|---|
+| `eventPublisherConfiguration` | Factory `sp => evt => ...` returning the `Action<object>` that receives every event the printer context publishes (`PrinterStateChangedEvent`, `PrinterWarningEvent`, `DocumentOutputTypeChangedEvent`). Required. |
+| `configureAction` | Runs after the configuration section has been bound. |
+| `postConfigureAction` | Runs after all configure actions (use it to enforce values). |
+| `serviceKey` | `null` (default): ordinary registrations. Non-null: keyed registrations under that key. |
+
+The event action is invoked **synchronously**, sometimes while the context holds an internal lock. Keep it fast, don't block, don't call back into the printer from it, and marshal to the UI thread yourself. See [Event-Driven Architecture](Event-Driven-Architecture).
+
+### Minimal example (generic host)
+
+```csharp
+using CronisNext.FiscalPrinter.Events;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
-using Szintezis.FisCat.Aee.Extensions;
+using Szintezis.FisCat.Aee.Efp;
 
 var builder = Host.CreateApplicationBuilder(args);
 
-// Add logging
-builder.Services.AddLogging(config =>
+builder.Services.AddEfpPrinter(sp =>
 {
-    config.AddConsole();
-    config.SetMinimumLevel(LogLevel.Information);
+    var logger = sp.GetRequiredService<ILoggerFactory>().CreateLogger("FiscalPrinter");
+    return evt =>
+    {
+        switch (evt)
+        {
+            case PrinterStateChangedEvent e:
+                logger.LogInformation("Printer state: {State}", e.State);
+                break;
+            case PrinterWarningEvent w:
+                logger.LogWarning("Printer warning: {Message}", w.Message);
+                break;
+        }
+    };
 });
 
-// Add fiscal printer services
-builder.Services.AddFisCatPrinter(
-    new Uri("http://localhost:8080"),
-    eventPublisherConfiguration: sp => obj => 
-    {
-        var logger = sp.GetRequiredService<ILogger<Program>>();
-        logger.LogInformation("Fiscal Event: {Event}", obj);
-    });
-
-// Add your application services
-builder.Services.AddScoped<IReceiptService, ReceiptService>();
-
-var app = builder.Build();
-
-// Start the application
-await app.RunAsync();
+using var host = builder.Build();
 ```
 
-## Configuration Options
+The same call works on `WebApplicationBuilder.Services` (ASP.NET Core / Blazor) and `MauiAppBuilder.Services` (MAUI). For the legacy implementation, replace `using Szintezis.FisCat.Aee.Efp;` with `using Szintezis.FisCat.Aee.Extensions;` and `AddEfpPrinter` with `AddFisCatPrinter`.
 
-### Connection Settings
+## Configuration (appsettings.json)
 
-Configure the printer endpoint through various methods:
+The options are bound with `BindConfiguration`, so an `IConfiguration` must be registered in the container (every standard host does this). Section names are fixed:
 
-#### appsettings.json
 ```json
 {
-  "ConnectionStrings": {
-    "FisCatPrinter": "http://192.168.1.100:8080"
+  "EfpPrinterOptions": {
+    "PrinterUri": "http://127.0.0.1:15001",
+    "PaymentMovementReceiptOutputType": "Paper"
   },
-  "FiscalPrinter": {
-    "Timeout": "00:00:30",
-    "RetryAttempts": 3,
-    "EnableTelemetry": true
+  "FisCatPrinterOptions": {
+    "BaseAddress": "http://127.0.0.1:15000"
   }
 }
 ```
 
-#### Environment Variables
-```bash
-# Development
-FISCAL_PRINTER_URI=http://localhost:8080
+Order of application: section binding, then `configureAction`, then `postConfigureAction`. Without a section the defaults shown above apply.
 
-# Production
-FISCAL_PRINTER_URI=http://192.168.1.100:8080
-```
-
-#### Code Configuration
-```csharp
-services.Configure<FiscalPrinterOptions>(options =>
-{
-    options.EndpointUri = new Uri("http://192.168.1.100:8080");
-    options.Timeout = TimeSpan.FromSeconds(30);
-    options.RetryAttempts = 3;
-    options.EnableDetailedLogging = false;
-});
-```
-
-## Verification
-
-### Test Your Setup
-
-Create a simple service to verify the installation:
+Reading the address from your own configuration key:
 
 ```csharp
-public class FiscalPrinterTestService
-{
-    private readonly IFiscalPrinterService _fiscalPrinter;
-    private readonly IPrinterContext _printerContext;
-    private readonly ILogger<FiscalPrinterTestService> _logger;
-
-    public FiscalPrinterTestService(
-        IFiscalPrinterService fiscalPrinter,
-        IPrinterContext printerContext,
-        ILogger<FiscalPrinterTestService> logger)
+builder.Services.AddEfpPrinter(
+    sp => evt => { /* handle events */ },
+    configureAction: (options, sp) =>
     {
-        _fiscalPrinter = fiscalPrinter;
-        _printerContext = printerContext;
-        _logger = logger;
-    }
-
-    public async Task<bool> TestConnectionAsync(CancellationToken cancellationToken = default)
-    {
-        try
-        {
-            _logger.LogInformation("Testing fiscal printer connection...");
-
-            // Initialize printer context
-            _printerContext.Initialize();
-            await _printerContext.UntilInitialized(cancellationToken);
-
-            if (!_printerContext.Initialized)
-            {
-                _logger.LogError("Printer context failed to initialize");
-                return false;
-            }
-
-            // Test status refresh
-            var statusResult = await _fiscalPrinter.RefreshStatusAsync(cancellationToken);
-            if (statusResult.IsFailed)
-            {
-                _logger.LogError("Status refresh failed: {Errors}", 
-                    string.Join(", ", statusResult.Errors));
-                return false;
-            }
-
-            _logger.LogInformation("Connection test successful. Printer state: {State}", 
-                _printerContext.State);
-            return true;
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Connection test failed");
-            return false;
-        }
-    }
-}
+        var configuration = sp.GetRequiredService<IConfiguration>();
+        options.PrinterUri = configuration.GetValue("MyPos:PrinterUri", options.PrinterUri)!;
+    });
 ```
 
-### Register Test Service
+MAUI apps do not load `appsettings.json` by default; set the values in `configureAction` or add a configuration source yourself.
+
+## What gets registered
+
+| Service | Lifetime | Notes |
+|---|---|---|
+| `IFiscalPrinterService` | **Transient** | A telemetry proxy around the real service. Resolve it where you need it; keep one instance for the whole lifetime of a document (open, print). |
+| `IPrinterContext` | **Singleton** | Registered with `TryAdd`: if an `IPrinterContext` with the same key already exists, the existing one is kept. |
+| Typed `HttpClient` | via `IHttpClientFactory` | Timeout **30 seconds**. |
+| `TimeProvider` | Singleton (`TryAdd`, eFP only) | `TimeProvider.System`. |
+
+Both implementations resolve `ILogger<T>`, so logging must be registered (`services.AddLogging()`; hosts do this already).
+
+The options are **not** keyed: registering the same implementation twice under different keys gives both registrations the same options.
+
+## Registering both implementations
+
+If one container registers both implementations, you **must** give them distinct `serviceKey`s. Without keys, the second `IFiscalPrinterService` registration wins while the first `IPrinterContext` stays (because of `TryAdd`), so the service and its context would not belong together.
+
+Register both with keys and expose the chosen pair as the default, un-keyed services:
 
 ```csharp
-// In your DI configuration
-services.AddScoped<FiscalPrinterTestService>();
+using CronisNext.FiscalPrinter.Contexts;
+using CronisNext.FiscalPrinter.Interfaces;
+using Szintezis.FisCat.Aee.Efp;
+using Szintezis.FisCat.Aee.Extensions;
+
+Func<IServiceProvider, Action<object>> publish = sp => evt => { /* forward to your event bus */ };
+
+builder.Services.AddEfpPrinter(publish, serviceKey: "efp");
+builder.Services.AddFisCatPrinter(publish, serviceKey: "aee");
+
+// Your own setting decides which printer this installation uses.
+var printerKey = builder.Configuration["Pos:PrinterKind"] ?? "efp";
+
+builder.Services.AddSingleton<IPrinterContext>(sp => sp.GetRequiredKeyedService<IPrinterContext>(printerKey));
+builder.Services.AddTransient<IFiscalPrinterService>(sp => sp.GetRequiredKeyedService<IFiscalPrinterService>(printerKey));
 ```
 
-### Run Test
+Alternatively, inject the keyed services directly:
 
 ```csharp
-// In your startup code or controller
-var testService = serviceProvider.GetRequiredService<FiscalPrinterTestService>();
-var isConnected = await testService.TestConnectionAsync();
-
-if (isConnected)
+public sealed class Checkout(
+    [FromKeyedServices("efp")] IFiscalPrinterService printer,
+    [FromKeyedServices("efp")] IPrinterContext printerContext)
 {
-    Console.WriteLine("✅ Fiscal printer setup successful!");
-}
-else
-{
-    Console.WriteLine("❌ Fiscal printer setup failed. Check configuration.");
 }
 ```
 
-## Next Steps
+Always use the service and the context registered under the **same** key.
 
-After successful installation:
+## Telemetry (optional)
 
-1. **[Quick Start Guide](Quick-Start-Guide)** - Print your first receipt
-2. **[Core Architecture](Core-Architecture)** - Understand the library structure
-3. **[Fundamental Concepts](Fundamental-Concepts)** - Learn fiscal printer concepts
-4. **[Status Monitoring](Status-Monitoring)** - Set up hardware monitoring
+The registered `IFiscalPrinterService` wraps every call in an `Activity`. To export them, add the OpenTelemetry SDK and an exporter to your host yourself, then subscribe to the activity source:
 
-## Troubleshooting
+```csharp
+// eFP
+tracing.AddSource(EfpServiceExtensions.ActivitySourceName); // "Szintezis.FisCat.Aee.Efp"
 
-### Common Installation Issues
-
-**Package Not Found**
-```bash
-# Ensure you have the correct package sources
-dotnet nuget list source
+// Legacy AEE (extension lives in namespace CronisNext.Core.Telemetry)
+tracing.AddFisCatInstrumentation();                         // source "Szintezis.FisCat.Aee"
 ```
 
-**Connection Refused**
-- Verify the FisCat printer service is running
-- Check firewall settings
-- Confirm the correct IP address and port
+## Debugging into the Abstractions
 
-**Initialization Timeout**
-- Increase timeout in configuration
-- Check network connectivity
-- Verify printer hardware status
+To debug into the abstractions, use the source in this public repository (for example, reference the project instead of the package). GitHub Packages does not serve symbol packages, so no symbols are available from the feed. The implementation packages ship no symbols.
 
-For more troubleshooting help, see the [Troubleshooting Guide](Troubleshooting-Guide).
+## Verifying the setup
+
+```csharp
+var printer = host.Services.GetRequiredService<IFiscalPrinterService>();
+var context = host.Services.GetRequiredService<IPrinterContext>();
+
+await printer.InitializeAsync();
+await context.UntilInitialized(CancellationToken.None);
+
+var refresh = await printer.RefreshStatusAsync(CancellationToken.None);
+Console.WriteLine(refresh.IsSuccess
+    ? $"Printer state: {context.State}, day opened: {context.Status?.DayOpened}"
+    : $"Status read failed: {string.Join("; ", refresh.Errors)}");
+```
+
+## Common installation problems
+
+| Symptom | Cause |
+|---|---|
+| `401 Unauthorized` / package not found on restore | Feed not configured, or token missing the `read:packages` scope. |
+| Project does not build after adding the package | Project does not target `net10.0`. |
+| Exception mentioning `IConfiguration` when the service is resolved | No `IConfiguration` registered in a hand-built `ServiceCollection`; register one or use a host. |
+| `ILogger<...>` cannot be resolved | Call `services.AddLogging()`. |
+| Status reads fail / state `Error` | Printer endpoint not reachable at the configured address. |
+
+## Next steps
+
+- [Quick Start Guide](Quick-Start-Guide) - print the first receipt
+- [Printer Implementations](Printer-Implementations) - choosing between legacy AEE and eFP
+- [Core Architecture](Core-Architecture) - how the pieces fit together
+- [Troubleshooting Guide](Troubleshooting-Guide)

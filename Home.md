@@ -1,98 +1,87 @@
-﻿# CronisNext Fiscal Printer Library Documentation
+﻿# CronisNext Fiscal Printer Library
 
-Welcome to the comprehensive documentation for the CronisNext Fiscal Printer Library - a robust .NET library for integrating fiscal printer functionality into point-of-sale applications.
+`CronisNext.FiscalPrinter.Abstractions` is a .NET 10 library that defines one API for Hungarian fiscal printers: sales receipts, simplified invoices, returns and storno, empties tickets, cash movements, X/Z reports, document lookup, customer display and printer status. Your application codes against `IFiscalPrinterService` and `IPrinterContext`; a printer implementation package does the talking to the hardware.
 
-## 📚 Documentation Structure
+## Packages
 
-### Getting Started
-- **[Installation & Setup](Installation-and-Setup)** - Install packages and configure your project
-- **[Quick Start Guide](Quick-Start-Guide)** - Your first fiscal receipt in minutes
-- **[Core Architecture](Core-Architecture)** - Understanding the library structure
+| Package | What it is | Source |
+|---|---|---|
+| `CronisNext.FiscalPrinter.Abstractions` | Interfaces, models, enums, errors and events. Ships XML docs. | Open: [this repository](https://github.com/Szintezis-Informatikai-Zrt/szintezis-fiscal-printer-abstractions) |
+| `Szintezis.FisCat.Aee.eFP` | Implementation for FisCat AEE printers driven through the eFP endpoint. Electronic receipts, reprint, QR code redisplay. | Closed (binary package) |
+| `Szintezis.FisCat.Aee` | Legacy implementation for the FisCat AEE service. Supports initialization plugins. | Closed (binary package) |
 
-### Core Concepts
-- **[Fundamental Concepts](Fundamental-Concepts)** - Fiscal day lifecycle, document types, VAT categories
-- **[Payment Methods](Payment-Methods)** - 24 payment types and multi-currency support
-- **[Currency Handling](Currency-Handling)** - Exchange rates and foreign currency management
+All packages are published to GitHub Packages; see [Installation & Setup](Installation-and-Setup). To pick an implementation, see [Printer Implementations](Printer-Implementations).
 
-### Document Processing
-- **[Sales Receipts](Sales-Receipts)** - Standard retail transactions
-- **[Business Invoices](Business-Invoices)** - B2B transactions with customer data
-- **[Returns and Storno](Returns-and-Storno)** - Transaction corrections and refunds
-- **[Cash Operations](Cash-Operations)** - Pay-in, pay-out, and drawer management
-- **[Empties Tickets](Empties-Tickets)** - Container deposit returns
-- **[Non-Fiscal Documents](Non-Fiscal-Documents)** - Promotional and informational printing
+**Upgrading from the previous version?** Several types and members were renamed (`ReceiptType` → `DocumentType`, `ReadReceipt` → `ReadDocument`, `PrintResponse.ReceiptNo` → `DocumentNumber`, ...). Start with the [Migration Guide](Migration-Guide).
 
-### System Management
-- **[Status Monitoring](Status-Monitoring)** - Real-time hardware monitoring and initialization
-- **[Payment Processing](Payment-Processing)** - Comprehensive payment handling and validation
-- **[Reporting & Compliance](Reporting-and-Compliance)** - X-reports, Z-reports, and audit trails
-- **[Customer Display](Customer-Display)** - Real-time customer communication
+## Documentation
+
+### Getting started
+- [Installation & Setup](Installation-and-Setup) – package feed, registration, configuration
+- [Quick Start Guide](Quick-Start-Guide) – initialize, open the day, print a receipt, X and Z report
+- [Core Architecture](Core-Architecture) – service, context, events, results, keyed registration
+- [Printer Implementations](Printer-Implementations) – legacy AEE vs eFP: capabilities and behaviour differences
+- [Migration Guide](Migration-Guide) – changes since the previous public version
+
+### Core concepts
+- [Fundamental Concepts](Fundamental-Concepts) – fiscal day, document types and numbers, open → print flow, retries
+- [Payment Methods](Payment-Methods) – the 24 `PaidMode` values, tenders and payments
+- [Currency Handling](Currency-Handling) – Euro and custom foreign currencies
+
+### Documents
+- [Sales Receipts](Sales-Receipts)
+- [Business Invoices](Business-Invoices)
+- [Returns and Storno](Returns-and-Storno)
+- [Cash Operations](Cash-Operations) – pay-in, pay-out, change of payment method, drawer, re-opening the day
+- [Empties Tickets](Empties-Tickets)
+- [Non-Fiscal Documents](Non-Fiscal-Documents)
+
+### Operation
+- [Status Monitoring](Status-Monitoring) – initialization, printer state, status refresh, diagnostics
+- [Electronic Receipts and Reprint](Electronic-Receipts-and-Reprint) – paper/electronic output, manual reprint, QR code redisplay
+- [Payment Processing](Payment-Processing)
+- [Reporting and Compliance](Reporting-and-Compliance) – X/Z reports, report data, reading past documents
+- [Customer Display](Customer-Display)
 
 ### Configuration
-- **[System Configuration](System-Configuration)** - Transaction limits and system properties
-- **[Currency Configuration](Currency-Configuration)** - Exchange rates and custom currencies
-- **[Payment Configuration](Payment-Configuration)** - Custom payment methods setup
-- **[Hardware Settings](Hardware-Settings)** - Communication and printer optimization
+- [System Configuration](System-Configuration) – `Properties`, receipt and invoice limits
+- [Currency Configuration](Currency-Configuration)
+- [Payment Configuration](Payment-Configuration) – custom payment names
+- [Hardware Settings](Hardware-Settings) – printer addresses, options, telemetry
 
 ### Integration
-- **[Blazor Integration](Blazor-Integration)** - Web application patterns and components
-- **[MAUI Integration](MAUI-Integration)** - Cross-platform mobile and desktop apps
-- **[Background Services](Background-Services)** - Automated operations and monitoring
-- **[Event-Driven Architecture](Event-Driven-Architecture)** - Reactive application patterns
+- [Blazor Integration](Blazor-Integration)
+- [MAUI Integration](MAUI-Integration)
+- [Background Services](Background-Services)
+- [Event-Driven Architecture](Event-Driven-Architecture)
+- [Initialization Plugins](Initialization-Plugins)
 
-### Troubleshooting & Reference
-- **[Error Handling](Error-Handling)** - Error types, patterns, and recovery strategies
-- **[API Reference](API-Reference)** - Complete method and model documentation
-- **[Troubleshooting Guide](Troubleshooting-Guide)** - Common issues and solutions
-- **[Best Practices](Best-Practices)** - Performance, security, and operational guidelines
+### Reference
+- [API Reference](API-Reference)
+- [Error Handling](Error-Handling)
+- [Best Practices](Best-Practices)
+- [Troubleshooting Guide](Troubleshooting-Guide)
 
-## 🚀 Quick Navigation
+## At a glance
 
-### For Developers New to the Library
-1. Start with [Installation & Setup](Installation-and-Setup)
-2. Follow the [Quick Start Guide](Quick-Start-Guide)
-3. Understand [Fundamental Concepts](Fundamental-Concepts)
-4. Learn about [Sales Receipts](Sales-Receipts)
+```csharp
+using CronisNext.FiscalPrinter.Interfaces;
+using Szintezis.FisCat.Aee.Efp;
 
-### For Integration Engineers
-1. Review [Core Architecture](Core-Architecture)
-2. Choose your platform: [Blazor](MAUI-Integration)
-3. Implement [Error Handling](Error-Handling)
-4. Set up [Status Monitoring](Status-Monitoring)
+builder.Services.AddEfpPrinter(sp => evt => Console.WriteLine(evt)); // events: state, warnings, output type
 
-### For System Administrators
-1. Configure [System Settings](System-Configuration)
-2. Set up [Payment Methods](Payment-Configuration)
-3. Review [Best Practices](Best-Practices)
-4. Learn [Troubleshooting](Troubleshooting-Guide)
+// ...
+var printer = app.Services.GetRequiredService<IFiscalPrinterService>();
+await printer.InitializeAsync();
 
-## 📋 Key Features
+var report = await printer.PrintCashierReportAsync();   // X report
+if (report.IsFailed)
+    Console.WriteLine(string.Join("; ", report.Errors));
+```
 
-- ✅ **60+ API Methods** - Complete fiscal printer functionality
-- ✅ **24 Payment Methods** - Cash, cards, foreign currencies, custom methods
-- ✅ **12 Document Types** - Receipts, invoices, returns, storno, empties tickets
-- ✅ **Multi-Currency Support** - Automatic conversion and exchange rate management
-- ✅ **Real-Time Monitoring** - Hardware status and error detection
-- ✅ **Modern Integration** - Blazor, MAUI, background services
-- ✅ **Comprehensive Error Handling** - Specific error types and recovery strategies
-- ✅ **Compliance Features** - Regulatory requirements and audit trails
+Every operation returns a FluentResults `Result`; expected printer problems are failures, not exceptions. See [Error Handling](Error-Handling).
 
-## 🎯 Getting Help
+## Requirements
 
-- **Common Issues**: Check the [Troubleshooting Guide](Troubleshooting-Guide)
-- **API Questions**: See the [API Reference](API-Reference)
-- **Integration Help**: Browse the [Integration]() section
-- **Best Practices**: Review [Best Practices](Best-Practices)
-
-## 🔄 Latest Updates
-
-This documentation covers the latest version of the CronisNext Fiscal Printer Library with support for:
-- .NET 9, .NET 8, and .NET Standard 2.0
-- FisCat printer hardware integration
-- Modern async/await patterns
-- FluentResults error handling
-- Real-time status monitoring
-
----
-
-*Navigate to any section above to dive deeper into the CronisNext Fiscal Printer Library capabilities.*
+- .NET 10 (`net10.0`)
+- A FisCat AEE printer reachable over HTTP: the eFP endpoint (default `http://127.0.0.1:15001`) or the legacy FisCat AEE service (default `http://127.0.0.1:15000`)

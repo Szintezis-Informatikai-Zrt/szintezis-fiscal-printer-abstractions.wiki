@@ -1,1023 +1,311 @@
 ﻿# Blazor Integration
 
-The CronisNext Fiscal Printer Library provides seamless integration with **Blazor Server and Blazor WebAssembly applications**, offering reactive UI components, real-time status updates, and comprehensive error handling for modern web-based point-of-sale systems.
+This page shows how to use the fiscal printer packages from a Blazor application: registration, injecting the services, reflecting printer events in components, a paper/electronic output toggle and a reprint button.
 
-## Blazor Integration Architecture
+Everything in the examples that is not a library type (`PrinterEventNotifier`, `PrinterInitializer`, the components) is **application code**. You can copy it, but it is not shipped in any package.
 
-Blazor integration follows a reactive pattern with real-time updates and component-based architecture:
+## Which Blazor hosting model?
 
-```mermaid
-graph TD
-    A[Blazor Application] --> B[Fiscal Services]
-    B --> C[Printer Context]
-    C --> D[Hardware Communication]
-    
-    E[UI Components] --> F[Event Subscriptions]
-    F --> G[Real-time Updates]
-    G --> H[State Management]
-    
-    I[Background Services] --> C
-    J[SignalR Integration] --> E
-```
+Both implementations talk to the printer over HTTP to a local endpoint (by default `http://127.0.0.1:15000` for `Szintezis.FisCat.Aee` and `http://127.0.0.1:15001` for `Szintezis.FisCat.Aee.eFP`). The services must therefore run in a .NET process that can reach that endpoint.
 
-### Integration Layers
+| Hosting model | Suitability |
+|---|---|
+| Blazor Server / Blazor Web App with interactive **server** rendering | Recommended. The services run in the server process next to the printer endpoint. |
+| Blazor Hybrid (MAUI / WPF / WinForms `BlazorWebView`) | Works; the services run in the native app process. See [MAUI Integration](MAUI-Integration). |
+| Blazor WebAssembly (in the browser) | Generally not appropriate. The code would run inside the browser sandbox, where `127.0.0.1` means the browser's machine and requests are subject to browser networking rules (CORS, mixed content). This is not a scenario the implementations are designed for. Run the printer services on a server/host process instead and expose your own API to the WASM client if you need one. |
 
-| Layer | Purpose | Components |
-|-------|---------|------------|
-| **UI Components** | User interface elements | Razor components, forms |
-| **Service Layer** | Business logic | Fiscal services, validators |
-| **Event System** | Real-time updates | Event aggregator, SignalR |
-| **Background Services** | Automatic operations | Status monitoring, sync |
+In a server-side setup, remember that the printer endpoint is resolved **from the server's point of view**. If users connect from other machines, they all print to the printer attached to the server.
 
-## Service Registration and Configuration
+## Registration
 
-### Dependency Injection Setup
+The packages target **net10.0**. Register exactly one implementation (or use keyed registrations, see [Printer Implementations](Printer-Implementations)).
 
 ```csharp
-// Program.cs for Blazor Server
-using CronisNext.FiscalPrinter.Abstractions;
-using Szintezis.FisCat.Aee.Extensions;
+// Program.cs (Blazor Web App, interactive server)
+using CronisNext.FiscalPrinter.Contexts;
+using CronisNext.FiscalPrinter.Interfaces;
+using Szintezis.FisCat.Aee.Efp;           // AddEfpPrinter
+// using Szintezis.FisCat.Aee.Extensions; // AddFisCatPrinter (legacy AEE)
 
 var builder = WebApplication.CreateBuilder(args);
 
-// Add Blazor services
-builder.Services.AddRazorPages();
-builder.Services.AddServerSideBlazor();
+builder.Services.AddRazorComponents()
+    .AddInteractiveServerComponents();
 
-// Configure Fiscal Printer services
-builder.Services.AddFisCatPrinter(
-    fisCatUri: new Uri(builder.Configuration.GetConnectionString("FiscalPrinter") ?? "http://localhost:8080"),
-    eventPublisherConfiguration: sp => obj => 
+// App-level notifier that components subscribe to (shown below).
+builder.Services.AddSingleton<PrinterEventNotifier>();
+
+// eFP implementation. Options bind from the "EfpPrinterOptions" configuration section.
+builder.Services.AddEfpPrinter(
+    eventPublisherConfiguration: sp =>
     {
-        // Event handling for real-time updates
-        var eventAggregator = sp.GetService<IEventAggregator>();
-        eventAggregator?.PublishAsync(obj);
-    }
-);
+        var notifier = sp.GetRequiredService<PrinterEventNotifier>();
+        return evt => notifier.Publish(evt);
+    });
 
-// Add application services
-builder.Services.AddScoped<FiscalTransactionService>();
-builder.Services.AddScoped<CashOperationsService>();
-builder.Services.AddScoped<ReportingService>();
+// Legacy AEE alternative. Options bind from the "FisCatPrinterOptions" section.
+// builder.Services.AddFisCatPrinter(
+//     eventPublisherConfiguration: sp =>
+//     {
+//         var notifier = sp.GetRequiredService<PrinterEventNotifier>();
+//         return evt => notifier.Publish(evt);
+//     });
 
-// Add SignalR for real-time updates
-builder.Services.AddSignalR();
+// Initialize the printer once at startup (see below).
+builder.Services.AddHostedService<PrinterInitializer>();
 
 var app = builder.Build();
-
-// Configure pipeline
-app.UseRouting();
-app.MapRazorPages();
-app.MapBlazorHub();
-app.MapFallbackToPage("/_Host");
-app.MapHub<FiscalPrinterHub>("/fiscalprinter-hub");
-
+// ... middleware, MapRazorComponents<App>().AddInteractiveServerRenderMode();
 app.Run();
 ```
 
-### Configuration for Blazor WebAssembly
-
-```csharp
-// Program.cs for Blazor WebAssembly
-using Microsoft.AspNetCore.Components.Web;
-using Microsoft.AspNetCore.Components.WebAssembly.Hosting;
-
-var builder = WebAssemblyHostBuilder.CreateDefault(args);
-builder.RootComponents.Add<App>("#app");
-builder.RootComponents.Add<HeadOutlet>("head::after");
-
-// Configure HTTP client for fiscal printer communication
-builder.Services.AddScoped(sp => new HttpClient 
-{ 
-    BaseAddress = new Uri(builder.HostEnvironment.BaseAddress) 
-});
-
-// Add fiscal printer services (WebAssembly specific configuration)
-builder.Services.AddFisCatPrinterClient(
-    serverBaseUrl: builder.HostEnvironment.BaseAddress
-);
-
-// Add application services
-builder.Services.AddScoped<FiscalTransactionService>();
-builder.Services.AddScoped<NotificationService>();
-
-await builder.Build().RunAsync();
+```json
+// appsettings.json
+{
+  "EfpPrinterOptions": {
+    "PrinterUri": "http://127.0.0.1:15001",
+    "PaymentMovementReceiptOutputType": "Paper"
+  }
+}
 ```
 
-## Core Blazor Components
+What the registration gives you:
 
-### Fiscal Printer Status Component
+- `IFiscalPrinterService` – **transient**. Inject it freely into components; each injection is a new lightweight instance sharing the same context.
+- `IPrinterContext` – **singleton**. All users/circuits see the same printer state.
+- The `Action<object>` returned by `eventPublisherConfiguration` is created once (when the context is created) with the root service provider, so only resolve singletons in it.
 
-```razor
-@* FiscalPrinterStatus.razor *@
-@implements IDisposable
-@inject IPrinterContext PrinterContext
-@inject IEventAggregator EventAggregator
-@inject ILogger<FiscalPrinterStatus> Logger
+### Initializing at startup
 
-<div class="fiscal-printer-status">
-    <div class="status-card @GetStatusCardClass()">
-        <div class="status-header">
-            <i class="@GetStatusIcon()"></i>
-            <span class="status-text">@GetStatusText()</span>
-            @if (!PrinterContext.Initialized)
-            {
-                <div class="spinner-border spinner-border-sm ms-2" role="status"></div>
-            }
-        </div>
-        
-        @if (ShowDetails)
-        {
-            <div class="status-details">
-                <div class="row">
-                    <div class="col-md-6">
-                        <small class="text-muted">Status:</small><br>
-                        <span class="badge @GetStatusBadgeClass()">@PrinterContext.State</span>
-                    </div>
-                    <div class="col-md-6">
-                        <small class="text-muted">Day Status:</small><br>
-                        <span class="badge @GetDayStatusBadgeClass()">
-                            @(PrinterContext.Status?.DayOpened == true ? "Open" : "Closed")
-                        </span>
-                    </div>
-                </div>
-                
-                @if (ActiveErrors.Any())
-                {
-                    <div class="mt-2">
-                        <small class="text-muted">Active Errors:</small>
-                        <ul class="list-unstyled mb-0">
-                            @foreach (var error in ActiveErrors)
-                            {
-                                <li><small class="text-danger">• @error</small></li>
-                            }
-                        </ul>
-                    </div>
-                }
-                
-                @if (ActiveWarnings.Any())
-                {
-                    <div class="mt-2">
-                        <small class="text-muted">Warnings:</small>
-                        <ul class="list-unstyled mb-0">
-                            @foreach (var warning in ActiveWarnings)
-                            {
-                                <li><small class="text-warning">• @warning</small></li>
-                            }
-                        </ul>
-                    </div>
-                }
-            </div>
-        }
-        
-        <div class="status-actions">
-            <button class="btn btn-sm btn-outline-secondary" @onclick="ToggleDetails">
-                @(ShowDetails ? "Hide Details" : "Show Details")
-            </button>
-            <button class="btn btn-sm btn-outline-primary" @onclick="RefreshStatus">
-                <i class="fas fa-refresh"></i> Refresh
-            </button>
-        </div>
-    </div>
-</div>
+Nothing initializes the printer automatically. Call `InitializeAsync` once, for example from a hosted service:
 
-@code {
-    [Parameter] public bool ShowDetails { get; set; }
-    [Parameter] public EventCallback<PrinterStatusType> OnStatusChanged { get; set; }
+```csharp
+using CronisNext.FiscalPrinter.Interfaces;
 
-    private List<string> ActiveErrors { get; set; } = new();
-    private List<string> ActiveWarnings { get; set; } = new();
-    private IDisposable? _statusSubscription;
-
-    protected override void OnInitialized()
+public sealed class PrinterInitializer(IServiceProvider services) : IHostedService
+{
+    public async Task StartAsync(CancellationToken cancellationToken)
     {
-        _statusSubscription = EventAggregator
-            .GetEvent<PrinterStateChangedEvent>()
-            .Subscribe(async e => await HandleStatusChangeAsync(e));
-        
-        UpdateStatus();
+        await using var scope = services.CreateAsyncScope();
+        var printer = scope.ServiceProvider.GetRequiredService<IFiscalPrinterService>();
+        await printer.InitializeAsync(cancellationToken);
     }
 
-    private async Task HandleStatusChangeAsync(PrinterStateChangedEvent statusEvent)
-    {
-        UpdateStatus();
-        await InvokeAsync(StateHasChanged);
-        
-        if (OnStatusChanged.HasDelegate)
-        {
-            await OnStatusChanged.InvokeAsync(statusEvent.CurrentState);
-        }
-    }
+    public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+}
+```
 
-    private void UpdateStatus()
-    {
-        var evaluator = new PrinterStatusEvaluator();
-        ActiveErrors = evaluator.GetActiveErrors(PrinterContext.Status);
-        ActiveWarnings = evaluator.GetActiveWarnings(PrinterContext.Status);
-    }
+`InitializeAsync` behaves differently per implementation (eFP reads the printer status; legacy AEE runs [initialization plugins](Initialization-Plugins) and does not contact the printer). For periodic status refresh see [Background Services](Background-Services).
 
-    private string GetStatusCardClass()
-    {
-        return PrinterContext.State switch
-        {
-            PrinterStatusType.Usable => "status-card-success",
-            PrinterStatusType.Warning => "status-card-warning",
-            PrinterStatusType.Error => "status-card-error",
-            _ => "status-card-unknown"
-        };
-    }
+## Forwarding events to components
 
-    private string GetStatusIcon()
-    {
-        return PrinterContext.State switch
-        {
-            PrinterStatusType.Usable => "fas fa-check-circle text-success",
-            PrinterStatusType.Warning => "fas fa-exclamation-triangle text-warning",
-            PrinterStatusType.Error => "fas fa-times-circle text-danger",
-            _ => "fas fa-question-circle text-muted"
-        };
-    }
+The context publishes events by calling your `Action<object>` **synchronously**, on whatever thread changed the state, sometimes while holding an internal lock. Do not touch components directly from it. Instead, forward events to an app-level notifier and let each component marshal to its own render context with `InvokeAsync`.
 
-    private string GetStatusText()
-    {
-        if (!PrinterContext.Initialized)
-            return "Initializing...";
-            
-        return PrinterContext.State switch
-        {
-            PrinterStatusType.Usable => "Printer Ready",
-            PrinterStatusType.Warning => "Printer Warning",
-            PrinterStatusType.Error => "Printer Error",
-            _ => "Unknown Status"
-        };
-    }
+```csharp
+// Application code
+public sealed class PrinterEventNotifier
+{
+    public event Action<object>? EventReceived;
 
-    private string GetStatusBadgeClass()
-    {
-        return PrinterContext.State switch
-        {
-            PrinterStatusType.Usable => "badge-success",
-            PrinterStatusType.Warning => "badge-warning",
-            PrinterStatusType.Error => "badge-danger",
-            _ => "badge-secondary"
-        };
-    }
-
-    private string GetDayStatusBadgeClass()
-    {
-        return PrinterContext.Status?.DayOpened == true ? "badge-info" : "badge-secondary";
-    }
-
-    private void ToggleDetails()
-    {
-        ShowDetails = !ShowDetails;
-    }
-
-    private async Task RefreshStatus()
+    // Called by the printer context. Must be fast and must not throw.
+    public void Publish(object evt)
     {
         try
         {
-            var result = await _fiscalPrinter.RefreshStatusAsync(CancellationToken.None);
-            if (result.IsFailed)
-            {
-                Logger.LogWarning("Status refresh failed: {Errors}", string.Join(", ", result.Errors));
-            }
+            EventReceived?.Invoke(evt);
         }
-        catch (Exception ex)
+        catch
         {
-            Logger.LogError(ex, "Exception during status refresh");
+            // Never let a UI subscriber break a printer operation.
         }
-    }
-
-    public void Dispose()
-    {
-        _statusSubscription?.Dispose();
     }
 }
 ```
 
-### Sales Transaction Component
+The three event types are (namespace `CronisNext.FiscalPrinter.Events`):
+
+| Event | Raised when |
+|---|---|
+| `PrinterStateChangedEvent(PrinterStatusType State, PrinterStatus Status)` | Initialization starts, succeeds or fails, the error state is set, or the status value actually changes |
+| `PrinterWarningEvent(string Message)` | Someone calls `IPrinterContext.PushWarning` (e.g. an initialization plugin) |
+| `DocumentOutputTypeChangedEvent(DocumentOutputType OutputType)` | `SetOutputType` / `SwapOutputType` changes the value |
+
+See [Event-Driven Architecture](Event-Driven-Architecture) for details.
+
+## Status component
 
 ```razor
-@* SalesTransaction.razor *@
-@inject FiscalTransactionService TransactionService
-@inject NotificationService NotificationService
-@inject ILogger<SalesTransaction> Logger
+@* PrinterStatusBadge.razor *@
+@using CronisNext.Enums
+@using CronisNext.FiscalPrinter.Contexts
+@using CronisNext.FiscalPrinter.Events
+@implements IDisposable
+@inject IPrinterContext PrinterContext
+@inject PrinterEventNotifier Notifier
 
-<div class="sales-transaction">
-    <div class="card">
-        <div class="card-header">
-            <h5 class="mb-0">Sales Transaction</h5>
-        </div>
-        <div class="card-body">
-            <EditForm Model="TransactionModel" OnValidSubmit="ProcessTransactionAsync">
-                <DataAnnotationsValidator />
-                
-                <!-- Customer Information (optional for receipts) -->
-                @if (TransactionModel.TransactionType == TransactionType.Invoice)
-                {
-                    <div class="customer-section mb-3">
-                        <h6>Customer Information</h6>
-                        <div class="row">
-                            <div class="col-md-6">
-                                <label>Tax Registration Number *</label>
-                                <InputText @bind-Value="TransactionModel.Customer.TaxNumber" class="form-control" />
-                                <ValidationMessage For="@(() => TransactionModel.Customer.TaxNumber)" />
-                            </div>
-                            <div class="col-md-6">
-                                <label>Company Name *</label>
-                                <InputText @bind-Value="TransactionModel.Customer.CompanyName" class="form-control" />
-                                <ValidationMessage For="@(() => TransactionModel.Customer.CompanyName)" />
-                            </div>
-                        </div>
-                        <!-- Additional customer fields... -->
-                    </div>
-                }
+<span class="badge @CssClass">@PrinterContext.State</span>
 
-                <!-- Transaction Items -->
-                <div class="items-section mb-3">
-                    <div class="d-flex justify-content-between align-items-center mb-2">
-                        <h6>Transaction Items</h6>
-                        <button type="button" class="btn btn-sm btn-primary" @onclick="AddItem">
-                            <i class="fas fa-plus"></i> Add Item
-                        </button>
-                    </div>
-                    
-                    @if (TransactionModel.Items.Any())
-                    {
-                        <div class="table-responsive">
-                            <table class="table table-sm">
-                                <thead>
-                                    <tr>
-                                        <th>Product</th>
-                                        <th>Qty</th>
-                                        <th>Price</th>
-                                        <th>VAT</th>
-                                        <th>Total</th>
-                                        <th></th>
-                                    </tr>
-                                </thead>
-                                <tbody>
-                                    @foreach (var item in TransactionModel.Items.Select((item, index) => new { item, index }))
-                                    {
-                                        <tr>
-                                            <td>
-                                                <InputText @bind-Value="item.item.ProductName" class="form-control form-control-sm" />
-                                            </td>
-                                            <td>
-                                                <InputNumber @bind-Value="item.item.Quantity" class="form-control form-control-sm" style="width: 80px;" />
-                                            </td>
-                                            <td>
-                                                <InputNumber @bind-Value="item.item.UnitPrice" class="form-control form-control-sm" style="width: 100px;" />
-                                            </td>
-                                            <td>
-                                                <InputSelect @bind-Value="item.item.VatCode" class="form-control form-control-sm" style="width: 60px;">
-                                                    <option value="A">A (27%)</option>
-                                                    <option value="B">B (18%)</option>
-                                                    <option value="C">C (5%)</option>
-                                                    <option value="D">D (0%)</option>
-                                                </InputSelect>
-                                            </td>
-                                            <td>
-                                                <span class="fw-bold">@((item.item.Quantity * item.item.UnitPrice).ToString("N2"))</span>
-                                            </td>
-                                            <td>
-                                                <button type="button" class="btn btn-sm btn-outline-danger" 
-                                                        @onclick="() => RemoveItem(item.index)">
-                                                    <i class="fas fa-trash"></i>
-                                                </button>
-                                            </td>
-                                        </tr>
-                                    }
-                                </tbody>
-                            </table>
-                        </div>
-                    }
-                    else
-                    {
-                        <div class="text-center text-muted py-3">
-                            No items added yet. Click "Add Item" to start.
-                        </div>
-                    }
-                </div>
+@if (PrinterContext.Status is { } s)
+{
+    <ul>
+        @if (s.PaperError) { <li>Paper problem</li> }
+        @if (s.PrinterCover) { <li>Printer cover open</li> }
+        @if (s.SalesOver24Hours) { <li>Day open for more than 24 hours – close the day</li> }
+        @if (s.VfdDisplayDisconnected && !s.SelfServiceMode) { <li>Customer display disconnected</li> }
+        @if (s.ErrorComm) { <li>Communication error</li> }
+    </ul>
+}
 
-                <!-- Payment Information -->
-                <div class="payment-section mb-3">
-                    <h6>Payment</h6>
-                    <div class="row">
-                        <div class="col-md-4">
-                            <label>Payment Method</label>
-                            <InputSelect @bind-Value="TransactionModel.PaymentMethod" class="form-control">
-                                <option value="@PaidMode.LocalCash">Cash</option>
-                                <option value="@PaidMode.CreditCard">Credit Card</option>
-                                <option value="@PaidMode.ForeignCash">Euro</option>
-                                <option value="@PaidMode.CustomPayment02">Bank Transfer</option>
-                            </InputSelect>
-                        </div>
-                        <div class="col-md-4">
-                            <label>Total Amount</label>
-                            <div class="form-control bg-light">
-                                @TransactionModel.Items.Sum(i => i.Quantity * i.UnitPrice).ToString("N2")
-                            </div>
-                        </div>
-                        <div class="col-md-4">
-                            <label>Transaction Type</label>
-                            <InputSelect @bind-Value="TransactionModel.TransactionType" class="form-control">
-                                <option value="@TransactionType.Receipt">Receipt</option>
-                                <option value="@TransactionType.Invoice">Invoice</option>
-                            </InputSelect>
-                        </div>
-                    </div>
-                </div>
-
-                <!-- Action Buttons -->
-                <div class="d-flex justify-content-between">
-                    <button type="button" class="btn btn-secondary" @onclick="ClearTransaction">
-                        <i class="fas fa-trash"></i> Clear
-                    </button>
-                    <button type="submit" class="btn btn-success" disabled="@IsProcessing">
-                        @if (IsProcessing)
-                        {
-                            <i class="fas fa-spinner fa-spin"></i> Processing...
-                        }
-                        else
-                        {
-                            <i class="fas fa-print"></i> Print @TransactionModel.TransactionType
-                        }
-                    </button>
-                </div>
-            </EditForm>
-        </div>
-    </div>
-</div>
+@if (_lastWarning is not null)
+{
+    <div class="warning">@_lastWarning</div>
+}
 
 @code {
-    private SalesTransactionModel TransactionModel { get; set; } = new();
-    private bool IsProcessing { get; set; }
+    private string? _lastWarning;
 
-    private async Task ProcessTransactionAsync()
+    private string CssClass => PrinterContext.State switch
     {
-        if (!TransactionModel.Items.Any())
-        {
-            await NotificationService.ShowErrorAsync("Please add at least one item");
-            return;
-        }
+        PrinterStatusType.Usable => "ok",
+        PrinterStatusType.Warning => "warn",
+        PrinterStatusType.Error => "error",
+        _ => "pending", // Initializing
+    };
 
-        IsProcessing = true;
+    protected override void OnInitialized() => Notifier.EventReceived += OnPrinterEvent;
+
+    private void OnPrinterEvent(object evt)
+    {
+        if (evt is PrinterWarningEvent w)
+            _lastWarning = w.Message;
+
+        if (evt is PrinterStateChangedEvent or PrinterWarningEvent)
+            _ = InvokeAsync(StateHasChanged); // do not await inside the publisher
+    }
+
+    public void Dispose() => Notifier.EventReceived -= OnPrinterEvent;
+}
+```
+
+Notes:
+
+- Read current values from `IPrinterContext` when rendering; the event is only the trigger to re-render.
+- Always unsubscribe in `Dispose`, otherwise the singleton notifier keeps disconnected circuits alive.
+- `PrinterStatusType` lives in namespace `CronisNext.Enums` (it ships in the Abstractions package).
+
+## Paper / electronic toggle
+
+`IPrinterContext.OutputType` selects whether **sales receipts and invoices** are produced on paper or electronically. Only the eFP implementation supports electronic output (`SupportsElectronicReceipts == true`); the legacy AEE implementation always prints on paper, so hide the toggle there.
+
+```razor
+@* OutputTypeToggle.razor *@
+@using CronisNext.FiscalPrinter.Contexts
+@using CronisNext.FiscalPrinter.Enums
+@using CronisNext.FiscalPrinter.Events
+@implements IDisposable
+@inject IPrinterContext PrinterContext
+@inject PrinterEventNotifier Notifier
+
+@if (PrinterContext.SupportsElectronicReceipts)
+{
+    <div class="btn-group">
+        <button class="@(Is(DocumentOutputType.Paper) ? "active" : "")"
+                @onclick="() => PrinterContext.SetOutputType(DocumentOutputType.Paper)">Paper</button>
+        <button class="@(Is(DocumentOutputType.Electronic) ? "active" : "")"
+                @onclick="() => PrinterContext.SetOutputType(DocumentOutputType.Electronic)">Electronic</button>
+        <button @onclick="PrinterContext.SwapOutputType">Swap</button>
+    </div>
+}
+
+@code {
+    private bool Is(DocumentOutputType type) => PrinterContext.OutputType == type;
+
+    protected override void OnInitialized() => Notifier.EventReceived += OnPrinterEvent;
+
+    private void OnPrinterEvent(object evt)
+    {
+        // Another circuit (or code path) may change the shared output type.
+        if (evt is DocumentOutputTypeChangedEvent)
+            _ = InvokeAsync(StateHasChanged);
+    }
+
+    public void Dispose() => Notifier.EventReceived -= OnPrinterEvent;
+}
+```
+
+Things to know:
+
+- The context is a singleton: the output type is **shared by everyone** using that registration, not per user.
+- The default is `DocumentOutputType.Electronic`.
+- Empties tickets, returns and storno documents are always paper on eFP. Pay-in/pay-out and similar cash documents use `EfpPrinterOptions.PaymentMovementReceiptOutputType`, not the context.
+- On eFP, every call to `SetOutputType`/`SwapOutputType` also clears `CanReprint`.
+
+See [Electronic Receipts and Reprint](Electronic-Receipts-and-Reprint) for the full behaviour.
+
+## Reprint button
+
+`ReprintLastOutputAsync` reprints the printer's last output. It is supported by eFP only; legacy AEE returns `ReceiptReprintNotSupportedError` and its `CanReprint` is always `false`.
+
+`CanReprint` becomes `true` only when **your application** calls `IPrinterContext.EnableReprint()` – typically after a sales document has been completed successfully. The library never calls it for you.
+
+```razor
+@* ReprintButton.razor *@
+@using CronisNext.FiscalPrinter.Contexts
+@using CronisNext.FiscalPrinter.Interfaces
+@inject IPrinterContext PrinterContext
+@inject IFiscalPrinterService Printer
+
+<button disabled="@(!PrinterContext.CanReprint || _busy)" @onclick="ReprintAsync">Reprint last receipt</button>
+@if (_error is not null) { <div class="error">@_error</div> }
+
+@code {
+    private bool _busy;
+    private string? _error;
+
+    private async Task ReprintAsync()
+    {
+        _busy = true;
+        _error = null;
         try
         {
-            Result<PrintResponse> result = TransactionModel.TransactionType switch
-            {
-                TransactionType.Receipt => await ProcessReceiptAsync(),
-                TransactionType.Invoice => await ProcessInvoiceAsync(),
-                _ => Result.Fail("Invalid transaction type")
-            };
-
-            if (result.IsSuccess)
-            {
-                await NotificationService.ShowSuccessAsync(
-                    $"{TransactionModel.TransactionType} printed successfully: {result.Value.ReceiptNo}");
-                ClearTransaction();
-            }
-            else
-            {
-                await NotificationService.ShowErrorAsync(
-                    $"Failed to print {TransactionModel.TransactionType}: {string.Join(", ", result.Errors)}");
-            }
-        }
-        catch (Exception ex)
-        {
-            Logger.LogError(ex, "Exception during transaction processing");
-            await NotificationService.ShowErrorAsync("An unexpected error occurred");
+            var result = await Printer.ReprintLastOutputAsync();
+            if (result.IsFailed)
+                _error = string.Join("; ", result.Errors.Select(e => e.Message));
         }
         finally
         {
-            IsProcessing = false;
+            _busy = false;
         }
-    }
-
-    private async Task<Result<PrintResponse>> ProcessReceiptAsync()
-    {
-        var receipt = new Receipt
-        {
-            Barcode = GenerateBarcode(),
-            TotalAmount = TransactionModel.Items.Sum(i => i.Quantity * i.UnitPrice),
-            Items = TransactionModel.Items.Select(item => new Receipt.Item
-            {
-                ShortName = item.ProductName,
-                SalesUnitTypeCode = "PCS",
-                Precision = 0,
-                Quantity = item.Quantity,
-                GrossPrice = item.UnitPrice,
-                GrossValue = item.Quantity * item.UnitPrice,
-                VatCode = item.VatCode
-            }).ToList(),
-            Payments = 
-            [
-                new Receipt.Payment 
-                { 
-                    Amount = TransactionModel.Items.Sum(i => i.Quantity * i.UnitPrice), 
-                    PaidMode = TransactionModel.PaymentMethod 
-                }
-            ]
-        };
-
-        return await TransactionService.ProcessReceiptAsync(receipt, CancellationToken.None);
-    }
-
-    private async Task<Result<PrintResponse>> ProcessInvoiceAsync()
-    {
-        var invoice = new Invoice
-        {
-            Barcode = GenerateBarcode(),
-            TotalAmount = TransactionModel.Items.Sum(i => i.Quantity * i.UnitPrice),
-            Customer = new Invoice.InvoiceCustomer
-            {
-                TaxRefNum = TransactionModel.Customer.TaxNumber,
-                CustomerName = TransactionModel.Customer.CompanyName,
-                PostCode = TransactionModel.Customer.PostalCode,
-                City = TransactionModel.Customer.City,
-                Address = TransactionModel.Customer.StreetAddress,
-                StreetType = "street",
-                HouseNumber = TransactionModel.Customer.HouseNumber
-            },
-            Items = TransactionModel.Items.Select(item => new Invoice.Item
-            {
-                ShortName = item.ProductName,
-                ProductCode = item.ProductCode ?? "GENERIC",
-                SalesUnitTypeCode = "PCS",
-                Precision = 0,
-                Quantity = item.Quantity,
-                GrossPrice = item.UnitPrice,
-                GrossValue = item.Quantity * item.UnitPrice,
-                VatCode = item.VatCode
-            }).ToList(),
-            Payments = 
-            [
-                new Invoice.Payment 
-                { 
-                    Amount = TransactionModel.Items.Sum(i => i.Quantity * i.UnitPrice), 
-                    PaidMode = TransactionModel.PaymentMethod 
-                }
-            ]
-        };
-
-        return await TransactionService.ProcessInvoiceAsync(invoice, CancellationToken.None);
-    }
-
-    private void AddItem()
-    {
-        TransactionModel.Items.Add(new TransactionItemModel());
-    }
-
-    private void RemoveItem(int index)
-    {
-        TransactionModel.Items.RemoveAt(index);
-    }
-
-    private void ClearTransaction()
-    {
-        TransactionModel = new SalesTransactionModel();
-    }
-
-    private string GenerateBarcode()
-    {
-        return $"TXN{DateTime.Now:yyyyMMddHHmmss}{Random.Shared.Next(100, 999)}";
     }
 }
 ```
 
-## Real-Time Updates with SignalR
-
-### SignalR Hub for Fiscal Printer Events
+Enabling reprint after printing (application code, receipt printing simplified – see [Sales Receipts](Sales-Receipts)):
 
 ```csharp
-// FiscalPrinterHub.cs
-using Microsoft.AspNetCore.SignalR;
+var open = await printer.PrintReceiptOpenAsync(receiptNo: null);
+if (open.IsFailed) return open.ToResult();
 
-public class FiscalPrinterHub : Hub
+var print = await printer.PrintReceiptAsync(receipt, open.Value.DocumentNumber);
+if (print.IsFailed) return print.ToResult();
+
+printerContext.EnableReprint();          // no-op on legacy AEE
+
+if (print.Value.ManualReprintRequired)   // eFP only: paper output hit a paper/cover problem at close
 {
-    private readonly ILogger<FiscalPrinterHub> _logger;
-
-    public FiscalPrinterHub(ILogger<FiscalPrinterHub> logger)
-    {
-        _logger = logger;
-    }
-
-    public async Task JoinGroup(string groupName)
-    {
-        await Groups.AddToGroupAsync(Context.ConnectionId, groupName);
-        _logger.LogInformation("Connection {ConnectionId} joined group {GroupName}", 
-            Context.ConnectionId, groupName);
-    }
-
-    public async Task LeaveGroup(string groupName)
-    {
-        await Groups.RemoveFromGroupAsync(Context.ConnectionId, groupName);
-        _logger.LogInformation("Connection {ConnectionId} left group {GroupName}", 
-            Context.ConnectionId, groupName);
-    }
-
-    public override async Task OnDisconnectedAsync(Exception? exception)
-    {
-        _logger.LogInformation("Connection {ConnectionId} disconnected", Context.ConnectionId);
-        await base.OnDisconnectedAsync(exception);
-    }
-}
-
-// FiscalPrinterSignalRService.cs
-public class FiscalPrinterSignalRService
-{
-    private readonly IHubContext<FiscalPrinterHub> _hubContext;
-    private readonly IEventAggregator _eventAggregator;
-    private readonly ILogger<FiscalPrinterSignalRService> _logger;
-    private IDisposable? _statusSubscription;
-
-    public FiscalPrinterSignalRService(
-        IHubContext<FiscalPrinterHub> hubContext,
-        IEventAggregator eventAggregator,
-        ILogger<FiscalPrinterSignalRService> logger)
-    {
-        _hubContext = hubContext;
-        _eventAggregator = eventAggregator;
-        _logger = logger;
-    }
-
-    public void StartListening()
-    {
-        _statusSubscription = _eventAggregator
-            .GetEvent<PrinterStateChangedEvent>()
-            .Subscribe(async e => await BroadcastStatusChangeAsync(e));
-    }
-
-    private async Task BroadcastStatusChangeAsync(PrinterStateChangedEvent statusEvent)
-    {
-        try
-        {
-            await _hubContext.Clients.All.SendAsync("PrinterStatusChanged", new
-            {
-                Status = statusEvent.CurrentState,
-                PreviousStatus = statusEvent.PreviousState,
-                Timestamp = statusEvent.Timestamp,
-                Errors = GetActiveErrors(statusEvent.Status),
-                Warnings = GetActiveWarnings(statusEvent.Status)
-            });
-
-            _logger.LogDebug("Broadcasted printer status change: {Status}", statusEvent.CurrentState);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Failed to broadcast printer status change");
-        }
-    }
-
-    public void StopListening()
-    {
-        _statusSubscription?.Dispose();
-    }
+    // Ask the operator to fix the printer, then offer the reprint button.
 }
 ```
 
-### Blazor Component with SignalR Integration
+`CanReprint` is a plain property and raises no event. Re-render the button after your own print flow completes (the component that printed will re-render automatically after its event handler).
 
-```razor
-@* RealTimeFiscalDashboard.razor *@
-@implements IAsyncDisposable
-@inject IJSRuntime JSRuntime
-@inject ILogger<RealTimeFiscalDashboard> Logger
-@using Microsoft.AspNetCore.SignalR.Client
+## Concurrency
 
-<div class="fiscal-dashboard">
-    <div class="row">
-        <div class="col-md-4">
-            <div class="card">
-                <div class="card-header">Real-Time Status</div>
-                <div class="card-body">
-                    <div class="status-indicator @GetStatusClass()">
-                        <i class="@GetStatusIcon()"></i>
-                        <span>@CurrentStatus</span>
-                    </div>
-                    
-                    @if (StatusHistory.Any())
-                    {
-                        <div class="status-history mt-3">
-                            <h6>Recent Changes</h6>
-                            <div class="timeline">
-                                @foreach (var change in StatusHistory.Take(5))
-                                {
-                                    <div class="timeline-item">
-                                        <small class="text-muted">@change.Timestamp.ToString("HH:mm:ss")</small><br>
-                                        <span class="@GetStatusTextClass(change.Status)">@change.Status</span>
-                                    </div>
-                                }
-                            </div>
-                        </div>
-                    }
-                </div>
-            </div>
-        </div>
-        
-        <div class="col-md-8">
-            <div class="card">
-                <div class="card-header">Connection Status</div>
-                <div class="card-body">
-                    <div class="connection-status">
-                        <span class="badge @GetConnectionBadgeClass()">@ConnectionStatus</span>
-                        <button class="btn btn-sm btn-outline-primary ms-2" @onclick="ToggleConnection">
-                            @(HubConnection?.State == HubConnectionState.Connected ? "Disconnect" : "Connect")
-                        </button>
-                    </div>
-                    
-                    @if (ErrorMessages.Any())
-                    {
-                        <div class="error-log mt-3">
-                            <h6>Error Log</h6>
-                            @foreach (var error in ErrorMessages.Take(3))
-                            {
-                                <div class="alert alert-danger alert-sm">
-                                    <small>@error.Timestamp.ToString("HH:mm:ss"): @error.Message</small>
-                                </div>
-                            }
-                        </div>
-                    }
-                </div>
-            </div>
-        </div>
-    </div>
-</div>
+The packages do not serialize calls for you. A fiscal document is a sequence of calls (open, print/close) against a single physical device, so in a Blazor Server app where several circuits could print to the same printer, serialize document operations in your own code (for example a singleton `SemaphoreSlim` around the whole open-print sequence).
 
-@code {
-    private HubConnection? HubConnection { get; set; }
-    private string CurrentStatus { get; set; } = "Unknown";
-    private string ConnectionStatus { get; set; } = "Disconnected";
-    private List<StatusChange> StatusHistory { get; set; } = new();
-    private List<ErrorMessage> ErrorMessages { get; set; } = new();
+## See also
 
-    protected override async Task OnInitializedAsync()
-    {
-        HubConnection = new HubConnectionBuilder()
-            .WithUrl("/fiscalprinter-hub")
-            .WithAutomaticReconnect()
-            .Build();
-
-        HubConnection.On<object>("PrinterStatusChanged", (statusData) =>
-        {
-            InvokeAsync(() => HandleStatusUpdate(statusData));
-        });
-
-        HubConnection.Reconnecting += (error) =>
-        {
-            InvokeAsync(() =>
-            {
-                ConnectionStatus = "Reconnecting";
-                StateHasChanged();
-            });
-            return Task.CompletedTask;
-        };
-
-        HubConnection.Reconnected += (connectionId) =>
-        {
-            InvokeAsync(() =>
-            {
-                ConnectionStatus = "Connected";
-                StateHasChanged();
-            });
-            return Task.CompletedTask;
-        };
-
-        HubConnection.Closed += (error) =>
-        {
-            InvokeAsync(() =>
-            {
-                ConnectionStatus = "Disconnected";
-                if (error != null)
-                {
-                    ErrorMessages.Insert(0, new ErrorMessage 
-                    { 
-                        Timestamp = DateTime.Now, 
-                        Message = $"Connection lost: {error.Message}" 
-                    });
-                }
-                StateHasChanged();
-            });
-            return Task.CompletedTask;
-        };
-
-        await StartConnectionAsync();
-    }
-
-    private async Task StartConnectionAsync()
-    {
-        try
-        {
-            await HubConnection!.StartAsync();
-            ConnectionStatus = "Connected";
-            await HubConnection.SendAsync("JoinGroup", "FiscalPrinter");
-        }
-        catch (Exception ex)
-        {
-            Logger.LogError(ex, "Failed to start SignalR connection");
-            ConnectionStatus = "Failed";
-            ErrorMessages.Insert(0, new ErrorMessage 
-            { 
-                Timestamp = DateTime.Now, 
-                Message = $"Connection failed: {ex.Message}" 
-            });
-        }
-        StateHasChanged();
-    }
-
-    private async Task HandleStatusUpdate(object statusData)
-    {
-        try
-        {
-            // Parse status data from SignalR
-            var json = JsonSerializer.Serialize(statusData);
-            var statusUpdate = JsonSerializer.Deserialize<PrinterStatusUpdate>(json);
-            
-            if (statusUpdate != null)
-            {
-                CurrentStatus = statusUpdate.Status.ToString();
-                
-                StatusHistory.Insert(0, new StatusChange 
-                { 
-                    Status = statusUpdate.Status, 
-                    Timestamp = statusUpdate.Timestamp 
-                });
-                
-                // Keep only last 10 items
-                if (StatusHistory.Count > 10)
-                {
-                    StatusHistory = StatusHistory.Take(10).ToList();
-                }
-                
-                StateHasChanged();
-            }
-        }
-        catch (Exception ex)
-        {
-            Logger.LogError(ex, "Failed to handle status update");
-        }
-    }
-
-    private async Task ToggleConnection()
-    {
-        if (HubConnection?.State == HubConnectionState.Connected)
-        {
-            await HubConnection.StopAsync();
-        }
-        else
-        {
-            await StartConnectionAsync();
-        }
-    }
-
-    private string GetStatusClass()
-    {
-        return CurrentStatus switch
-        {
-            "Usable" => "status-success",
-            "Warning" => "status-warning",
-            "Error" => "status-error",
-            _ => "status-unknown"
-        };
-    }
-
-    private string GetStatusIcon()
-    {
-        return CurrentStatus switch
-        {
-            "Usable" => "fas fa-check-circle",
-            "Warning" => "fas fa-exclamation-triangle",
-            "Error" => "fas fa-times-circle",
-            _ => "fas fa-question-circle"
-        };
-    }
-
-    private string GetConnectionBadgeClass()
-    {
-        return ConnectionStatus switch
-        {
-            "Connected" => "badge-success",
-            "Reconnecting" => "badge-warning",
-            "Disconnected" => "badge-secondary",
-            "Failed" => "badge-danger",
-            _ => "badge-secondary"
-        };
-    }
-
-    public async ValueTask DisposeAsync()
-    {
-        if (HubConnection is not null)
-        {
-            await HubConnection.DisposeAsync();
-        }
-    }
-
-    private class StatusChange
-    {
-        public PrinterStatusType Status { get; set; }
-        public DateTime Timestamp { get; set; }
-    }
-
-    private class ErrorMessage
-    {
-        public DateTime Timestamp { get; set; }
-        public string Message { get; set; } = "";
-    }
-
-    private class PrinterStatusUpdate
-    {
-        public PrinterStatusType Status { get; set; }
-        public PrinterStatusType PreviousStatus { get; set; }
-        public DateTime Timestamp { get; set; }
-        public List<string> Errors { get; set; } = new();
-        public List<string> Warnings { get; set; } = new();
-    }
-}
-```
-
-## Application Models
-
-### Transaction Models for Blazor UI
-
-```csharp
-// SalesTransactionModel.cs
-public class SalesTransactionModel
-{
-    public TransactionType TransactionType { get; set; } = TransactionType.Receipt;
-    public CustomerModel Customer { get; set; } = new();
-    public List<TransactionItemModel> Items { get; set; } = new();
-    public PaidMode PaymentMethod { get; set; } = PaidMode.LocalCash;
-}
-
-public class CustomerModel
-{
-    [Required(ErrorMessage = "Tax number is required for invoices")]
-    public string TaxNumber { get; set; } = "";
-    
-    [Required(ErrorMessage = "Company name is required for invoices")]
-    public string CompanyName { get; set; } = "";
-    
-    public string PostalCode { get; set; } = "";
-    public string City { get; set; } = "";
-    public string StreetAddress { get; set; } = "";
-    public string HouseNumber { get; set; } = "";
-}
-
-public class TransactionItemModel
-{
-    [Required(ErrorMessage = "Product name is required")]
-    public string ProductName { get; set; } = "";
-    
-    public string? ProductCode { get; set; }
-    
-    [Range(0.01, double.MaxValue, ErrorMessage = "Quantity must be greater than 0")]
-    public decimal Quantity { get; set; } = 1;
-    
-    [Range(0.01, double.MaxValue, ErrorMessage = "Price must be greater than 0")]
-    public decimal UnitPrice { get; set; }
-    
-    [Required(ErrorMessage = "VAT code is required")]
-    public string VatCode { get; set; } = "A";
-}
-
-public enum TransactionType
-{
-    Receipt,
-    Invoice
-}
-```
-
-## Best Practices for Blazor Integration
-
-### Component Architecture
-
-1. **Separation of Concerns**: Keep business logic in services, UI logic in components
-2. **Event-Driven Updates**: Use events for real-time status updates
-3. **Error Boundaries**: Implement proper error handling in components
-4. **Performance**: Use `ShouldRender()` optimization where appropriate
-5. **Accessibility**: Ensure components are accessible with proper ARIA attributes
-
-### State Management
-
-1. **Scoped Services**: Use scoped services for transaction state
-2. **Event Aggregation**: Implement event aggregator for cross-component communication
-3. **SignalR Integration**: Use SignalR for real-time updates
-4. **Local Storage**: Persist important state in browser storage
-5. **Validation**: Use data annotations and custom validators
-
-### Error Handling
-
-1. **User-Friendly Messages**: Provide clear, actionable error messages
-2. **Error Boundaries**: Implement error boundaries to prevent app crashes
-3. **Logging**: Log all errors for debugging and monitoring
-4. **Retry Logic**: Implement retry mechanisms for transient errors
-5. **Fallback UI**: Provide fallback UI when services are unavailable
-
-## Related Topics
-
-- **[MAUI Integration](MAUI-Integration)** - Cross-platform mobile integration
-- **[Background Services](Background-Services)** - Automated operations and monitoring
-- **[Event-Driven Architecture](Event-Driven-Architecture)** - Reactive application patterns
-- **[Error Handling](Error-Handling)** - Comprehensive error management
+- [Event-Driven Architecture](Event-Driven-Architecture)
+- [Status Monitoring](Status-Monitoring)
+- [Background Services](Background-Services)
+- [Best Practices](Best-Practices)

@@ -1,870 +1,233 @@
 ﻿# Troubleshooting Guide
 
-This comprehensive guide helps you diagnose and resolve common issues with the CronisNext Fiscal Printer Library, providing step-by-step solutions and diagnostic procedures.
+Each problem below lists the symptom, the cause and the fix. The error types and codes are explained in [Error Handling](Error-Handling); the behaviour differences between the two implementations are summarised in [Printer Implementations](Printer-Implementations).
 
-## 🚨 Common Issues & Solutions
+**Before you start:** log every failed result together with its nested reasons (`ClientError` → `CommandError.ResponseCode`), and enable logging for the implementation's categories. Both implementations log through `ILogger<T>`; the legacy implementation also logs each request and response at `Information` level. If you use OpenTelemetry, add the activity sources (`AddFisCatInstrumentation()` for legacy AEE, `AddSource(EfpServiceExtensions.ActivitySourceName)` for eFP).
 
-### Hardware Connection Issues
+---
 
-#### Problem: "Connection refused to printer endpoint"
-**Symptoms:**
-- Cannot connect to fiscal printer
-- Connection timeout errors
-- `ConnectionRefusedError` in logs
+## Installation and startup
 
-**Solutions:**
-1. **Verify printer service is running**
-   ```bash
-   # Check if FisCat service is running on target machine
-   netstat -an | findstr :8080
-   ```
+### Package restore fails (401 Unauthorized / NU1101)
 
-2. **Check network connectivity**
-   ```bash
-   ping <printer-ip>
-   telnet <printer-ip> 8080
-   ```
+**Symptom:** `dotnet restore` reports `401 (Unauthorized)` for `nuget.pkg.github.com`, or `NU1101: Unable to find package CronisNext.FiscalPrinter.Abstractions` / `Szintezis.FisCat.Aee` / `Szintezis.FisCat.Aee.eFP`.
 
-3. **Verify configuration**
-   ```csharp
-   // Ensure correct printer URI in configuration
-   services.AddFisCatPrinter(
-       fisCatUri: new Uri("http://192.168.1.100:8080"), // Correct IP and port
-       eventPublisherConfiguration: sp => obj => { }
-   );
-   ```
+**Cause:** The packages are published to GitHub Packages (organisation `Szintezis-Informatikai-Zrt`). GitHub Packages requires authentication **even for reading**, and the feed may be missing from your `nuget.config`.
 
-4. **Check firewall settings**
-   - Windows Firewall may block connection
-   - Corporate firewalls may block HTTP traffic
-   - Ensure port 8080 is open
+**Fix:**
 
-5. **Restart fiscal printer service**
-   ```bash
-   # On printer machine
-   net stop "FisCat Service"
-   net start "FisCat Service"
-   ```
+1. Create a GitHub personal access token (classic) with the `read:packages` scope. The account must have access to the packages.
+2. Add the feed with credentials:
 
-#### Problem: "Request timeout"
-**Symptoms:**
-- Operations start but never complete
-- `CommunicationTimeoutError` in logs
-- Long delays before failure
-
-**Solutions:**
-1. **Increase timeout values**
-   ```csharp
-   builder.Services.Configure<HttpClientOptions>(options =>
-   {
-       options.Timeout = TimeSpan.FromSeconds(60); // Increase from default 30s
-   });
-   ```
-
-2. **Check network latency**
-   ```bash
-   ping -t <printer-ip>  # Check for packet loss
-   ```
-
-3. **Verify printer is not busy**
-   - Check if another application is using the printer
-   - Wait for current operations to complete
-
-### Printer Hardware Issues
-
-#### Problem: "Printer cover is open"
-**Symptoms:**
-- `PrinterCoverOpenError` in operations
-- Status shows `PrinterCover = true`
-- Cannot print any documents
-
-**Solutions:**
-1. **Physical check**
-   - Physically verify printer cover is closed
-   - Check for obstructions preventing closure
-   - Clean cover sensor area
-
-2. **Sensor validation**
-   ```csharp
-   // Check current printer status
-   var statusResult = await _fiscalPrinter.RefreshStatusAsync(cancellationToken);
-   if (statusResult.IsSuccess)
-   {
-       var status = _printerContext.Status;
-       if (status?.PrinterCover == true)
-       {
-           // Cover is actually open or sensor malfunction
-       }
-   }
-   ```
-
-3. **Hardware malfunction**
-   - If cover is physically closed but error persists
-   - Contact technical support for sensor replacement
-
-#### Problem: "Paper error detected"
-**Symptoms:**
-- `PaperError` in operations
-- Status shows `PaperError = true`
-- Printing stops mid-operation
-
-**Solutions:**
-1. **Check paper supply**
-   - Verify paper roll is installed
-   - Ensure paper is not empty
-   - Check paper is properly threaded
-
-2. **Clear paper jams**
-   - Open printer and remove jammed paper
-   - Ensure paper feeds smoothly
-   - Check for paper debris
-
-3. **Verify paper sensor**
-   ```csharp
-   public async Task<bool> CheckPaperStatusAsync()
-   {
-       await _fiscalPrinter.RefreshStatusAsync(CancellationToken.None);
-       return _printerContext.Status?.PaperError != true;
-   }
-   ```
-
-4. **Paper quality issues**
-   - Use only approved thermal paper
-   - Check paper width matches printer requirements
-   - Avoid damaged or curled paper
-
-#### Problem: "Printing mechanism failure"
-**Symptoms:**
-- `PrintingMechanismError` in operations
-- Mechanical noises from printer
-- No output despite successful operations
-
-**Solutions:**
-1. **Power cycle printer**
-   ```csharp
-   // Power off printer for 30 seconds, then restart
-   // Wait for initialization
-   await _printerContext.UntilInitialized(cancellationToken);
-   ```
-
-2. **Check print head**
-   - Clean print head with approved cleaning solution
-   - Check for debris or damage
-   - Verify print head is properly seated
-
-3. **Contact technical support**
-   - Mechanical failures usually require professional service
-   - Do not attempt to disassemble printer
-
-### Fiscal Day Issues
-
-#### Problem: "Sales over 24 hours - day must be closed"
-**Symptoms:**
-- `SalesOver24HoursError` in operations
-- Status shows `SalesOver24Hours = true`
-- Cannot process new transactions
-
-**Solutions:**
-1. **Immediate Z-report printing**
-   ```csharp
-   public async Task<Result> ForceEndOfDayAsync(CancellationToken cancellationToken)
-   {
-       var result = await _fiscalPrinter.PrintCloseDayAsync(cancellationToken);
-       if (result.IsSuccess)
-       {
-           // Day closed successfully, can now open new day
-           return await OpenNewFiscalDayAsync(cancellationToken);
-       }
-       return result;
-   }
-   ```
-
-2. **Review daily closure procedures**
-   - Implement automated end-of-day procedures
-   - Set up alerts before 24-hour limit
-   - Train staff on daily closure requirements
-
-3. **Automated closure scheduling**
-   ```csharp
-   public class AutomaticClosureService : BackgroundService
-   {
-       protected override async Task ExecuteAsync(CancellationToken stoppingToken)
-       {
-           while (!stoppingToken.IsCancellationRequested)
-           {
-               var now = DateTime.Now;
-               var closureTime = new DateTime(now.Year, now.Month, now.Day, 23, 30, 0); // 11:30 PM
-               
-               if (now >= closureTime && _printerContext.Status?.DayOpened == true)
-               {
-                   await _fiscalPrinter.PrintCloseDayAsync(stoppingToken);
-               }
-               
-               await Task.Delay(TimeSpan.FromMinutes(30), stoppingToken);
-           }
-       }
-   }
-   ```
-
-#### Problem: "Fiscal day not open"
-**Symptoms:**
-- `FiscalDayNotOpenError` in operations
-- Status shows `DayOpened = false`
-- Cannot process sales transactions
-
-**Solutions:**
-1. **Open day with pay-in**
-   ```csharp
-   public async Task<Result> OpenFiscalDayAsync(
-       decimal openingAmount,
-       CancellationToken cancellationToken)
-   {
-       var tenders = new List<Tender>
-       {
-           new Tender { PaidMode = PaidMode.LocalCash, Amount = openingAmount }
-       };
-       
-       return await _fiscalPrinter.PayInReceiptAsync(
-           tenders, "Day opening", cancellationToken);
-   }
-   ```
-
-2. **Verify printer date/time**
-   - Check if printer system time is correct
-   - Synchronize with system time if needed
-
-3. **Check for system clock issues**
-   - Ensure application server time is correct
-   - Check for timezone mismatches
-
-### Transaction Errors
-
-#### Problem: "Receipt number error"
-**Symptoms:**
-- `ReceiptNumberError` in operations
-- Invalid receipt number format
-- Duplicate receipt numbers
-
-**Solutions:**
-1. **Verify receipt number format**
-   ```csharp
-   public bool ValidateReceiptNumber(string receiptNumber)
-   {
-       // Expected format: CCCC/RRRRR (closure/receipt)
-       var pattern = @"^\d{4}/\d{5}$";
-       return Regex.IsMatch(receiptNumber, pattern);
-   }
-   ```
-
-2. **Check for duplicate receipt numbers**
-   - Receipt numbers are generated automatically
-   - Do not manually set receipt numbers
-   - Ensure sequential numbering
-
-3. **Review transaction logging**
-   ```csharp
-   public async Task<Result<string>> ReadReceiptSafelyAsync(
-       string receiptNumber,
-       CancellationToken cancellationToken)
-   {
-       if (!ValidateReceiptNumber(receiptNumber))
-       {
-           return Result.Fail("Invalid receipt number format");
-       }
-       
-       var parts = receiptNumber.Split('/');
-       var closureNumber = int.Parse(parts[0]);
-       var receiptNum = int.Parse(parts[1]);
-       
-       return await _fiscalPrinter.ReadReceiptAsync(
-           ReceiptModes.SaleReceipt, closureNumber, receiptNum, cancellationToken);
-   }
-   ```
-
-#### Problem: "Drawer content mismatch"
-**Symptoms:**
-- `DrawerContentError` in operations
-- Cash amounts don't balance
-- Discrepancies in cash reporting
-
-**Solutions:**
-1. **Perform manual cash count**
-   ```csharp
-   public async Task<Result<ReconciliationReport>> ReconcileCashDrawerAsync(
-       decimal physicalCashCount,
-       CancellationToken cancellationToken)
-   {
-       var xDataResult = await _fiscalPrinter.ReadXDataAsync(cancellationToken);
-       if (xDataResult.IsFailed) return Result.Fail(xDataResult.Errors);
-       
-       var systemCash = xDataResult.Value
-           .Where(p => p.PaidMode == PaidMode.LocalCash)
-           .Sum(p => p.Amount);
-       
-       var difference = physicalCashCount - systemCash;
-       
-       return Result.Ok(new ReconciliationReport
-       {
-           PhysicalCount = physicalCashCount,
-           SystemAmount = systemCash,
-           Difference = difference,
-           RequiresAdjustment = Math.Abs(difference) > 0.01m
-       });
-   }
-   ```
-
-2. **Identify discrepancy source**
-   - Review recent cash operations
-   - Check for unreported cash movements
-   - Verify all transactions were properly recorded
-
-3. **Adjust with pay-in/pay-out if needed**
-   ```csharp
-   public async Task<Result> AdjustCashDrawerAsync(
-       decimal adjustmentAmount,
-       string reason,
-       CancellationToken cancellationToken)
-   {
-       var tenders = new List<Tender>
-       {
-           new Tender { PaidMode = PaidMode.LocalCash, Amount = Math.Abs(adjustmentAmount) }
-       };
-       
-       if (adjustmentAmount > 0)
-       {
-           return await _fiscalPrinter.PayInReceiptAsync(tenders, reason, cancellationToken);
-       }
-       else
-       {
-           return await _fiscalPrinter.PayOutReceiptAsync(tenders, reason, cancellationToken);
-       }
-   }
-   ```
-
-## 🔍 Diagnostic Commands
-
-### Basic Connectivity Tests
-
-```csharp
-public class FiscalPrinterDiagnostics
-{
-    private readonly IFiscalPrinterService _fiscalPrinter;
-    private readonly IPrinterContext _printerContext;
-
-    public async Task<DiagnosticResults> RunCompleteDiagnosticsAsync(
-        CancellationToken cancellationToken)
-    {
-        var results = new DiagnosticResults();
-        
-        // Test 1: Basic connectivity
-        results.ConnectivityTest = await TestConnectivityAsync(cancellationToken);
-        
-        // Test 2: Status refresh
-        results.StatusTest = await TestStatusRefreshAsync(cancellationToken);
-        
-        // Test 3: Configuration reading
-        results.ConfigurationTest = await TestConfigurationReadingAsync(cancellationToken);
-        
-        // Test 4: Basic operation
-        results.OperationTest = await TestBasicOperationAsync(cancellationToken);
-        
-        return results;
-    }
-
-    private async Task<TestResult> TestConnectivityAsync(CancellationToken cancellationToken)
-    {
-        try
-        {
-            var diagResult = await _fiscalPrinter.ReadDiagnAsync(cancellationToken);
-            return new TestResult
-            {
-                Passed = diagResult.IsSuccess,
-                Message = diagResult.IsSuccess ? "Connectivity OK" : $"Failed: {diagResult.Errors}",
-                Details = diagResult.IsSuccess ? diagResult.Value : null
-            };
-        }
-        catch (Exception ex)
-        {
-            return new TestResult
-            {
-                Passed = false,
-                Message = $"Connectivity failed: {ex.Message}",
-                Exception = ex
-            };
-        }
-    }
-
-    private async Task<TestResult> TestStatusRefreshAsync(CancellationToken cancellationToken)
-    {
-        try
-        {
-            var statusResult = await _fiscalPrinter.RefreshStatusAsync(cancellationToken);
-            return new TestResult
-            {
-                Passed = statusResult.IsSuccess,
-                Message = statusResult.IsSuccess ? "Status refresh OK" : $"Failed: {statusResult.Errors}",
-                Details = _printerContext.Status?.ToString()
-            };
-        }
-        catch (Exception ex)
-        {
-            return new TestResult
-            {
-                Passed = false,
-                Message = $"Status refresh failed: {ex.Message}",
-                Exception = ex
-            };
-        }
-    }
-
-    private async Task<TestResult> TestConfigurationReadingAsync(CancellationToken cancellationToken)
-    {
-        try
-        {
-            var tasks = new[]
-            {
-                _fiscalPrinter.ReadEuroRateAsync(cancellationToken),
-                _fiscalPrinter.ReadCustomPaymentNameAsync(cancellationToken),
-                _fiscalPrinter.ReadSubTotalLimitAsync(cancellationToken)
-            };
-
-            await Task.WhenAll(tasks);
-
-            var allSucceeded = tasks.All(t => t.Result.IsSuccess);
-            return new TestResult
-            {
-                Passed = allSucceeded,
-                Message = allSucceeded ? "Configuration reading OK" : "Some configuration reads failed",
-                Details = $"Euro rate: {tasks[0].Result.IsSuccess}, " +
-                         $"Custom payments: {tasks[1].Result.IsSuccess}, " +
-                         $"Subtotal limit: {tasks[2].Result.IsSuccess}"
-            };
-        }
-        catch (Exception ex)
-        {
-            return new TestResult
-            {
-                Passed = false,
-                Message = $"Configuration reading failed: {ex.Message}",
-                Exception = ex
-            };
-        }
-    }
-
-    private async Task<TestResult> TestBasicOperationAsync(CancellationToken cancellationToken)
-    {
-        try
-        {
-            // Test reading X-data (non-destructive operation)
-            var xDataResult = await _fiscalPrinter.ReadXDataAsync(cancellationToken);
-            return new TestResult
-            {
-                Passed = xDataResult.IsSuccess,
-                Message = xDataResult.IsSuccess ? "Basic operation OK" : $"Failed: {xDataResult.Errors}",
-                Details = xDataResult.IsSuccess ? $"Found {xDataResult.Value.Count} payment methods" : null
-            };
-        }
-        catch (Exception ex)
-        {
-            return new TestResult
-            {
-                Passed = false,
-                Message = $"Basic operation failed: {ex.Message}",
-                Exception = ex
-            };
-        }
-    }
-}
-
-public class DiagnosticResults
-{
-    public TestResult ConnectivityTest { get; set; } = new();
-    public TestResult StatusTest { get; set; } = new();
-    public TestResult ConfigurationTest { get; set; } = new();
-    public TestResult OperationTest { get; set; } = new();
-    
-    public bool AllTestsPassed => new[] { ConnectivityTest, StatusTest, ConfigurationTest, OperationTest }
-        .All(t => t.Passed);
-}
-
-public class TestResult
-{
-    public bool Passed { get; set; }
-    public string Message { get; set; } = "";
-    public string? Details { get; set; }
-    public Exception? Exception { get; set; }
-}
+```xml
+<configuration>
+  <packageSources>
+    <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />
+    <add key="szintezis" value="https://nuget.pkg.github.com/Szintezis-Informatikai-Zrt/index.json" />
+  </packageSources>
+  <packageSourceCredentials>
+    <szintezis>
+      <add key="Username" value="YOUR_GITHUB_USERNAME" />
+      <add key="ClearTextPassword" value="%GITHUB_PACKAGES_TOKEN%" />
+    </szintezis>
+  </packageSourceCredentials>
+</configuration>
 ```
 
-### Network Diagnostics
+3. On build servers, provide the token as a secret environment variable; don't commit it.
 
-```csharp
-public class NetworkDiagnostics
-{
-    public async Task<NetworkTestResult> TestNetworkConnectivityAsync(
-        string printerHost,
-        int printerPort = 8080)
-    {
-        var result = new NetworkTestResult { Host = printerHost, Port = printerPort };
-        
-        try
-        {
-            // Test 1: Ping test
-            using var ping = new Ping();
-            var pingReply = await ping.SendPingAsync(printerHost, 5000);
-            result.PingSucceeded = pingReply.Status == IPStatus.Success;
-            result.PingTime = pingReply.RoundtripTime;
+See [Installation and Setup](Installation-and-Setup).
 
-            // Test 2: Port connectivity
-            using var tcpClient = new TcpClient();
-            var connectTask = tcpClient.ConnectAsync(printerHost, printerPort);
-            var timeoutTask = Task.Delay(TimeSpan.FromSeconds(10));
-            
-            var completedTask = await Task.WhenAny(connectTask, timeoutTask);
-            if (completedTask == connectTask && tcpClient.Connected)
-            {
-                result.PortConnectable = true;
-                result.ConnectionTime = DateTime.UtcNow;
-            }
+### Package is not compatible with the project (NU1202)
 
-            // Test 3: HTTP endpoint test
-            using var httpClient = new HttpClient();
-            httpClient.Timeout = TimeSpan.FromSeconds(10);
-            
-            try
-            {
-                var response = await httpClient.GetAsync($"http://{printerHost}:{printerPort}/");
-                result.HttpEndpointResponds = response.IsSuccessStatusCode;
-                result.HttpStatusCode = response.StatusCode;
-            }
-            catch (HttpRequestException)
-            {
-                result.HttpEndpointResponds = false;
-            }
+**Cause:** All three packages target **`net10.0` only**.
 
-        }
-        catch (Exception ex)
-        {
-            result.Exception = ex;
-        }
+**Fix:** Change the consuming project to `net10.0` (or a platform-specific `net10.0-*` target).
 
-        return result;
-    }
-}
+### `No service for type 'Microsoft.Extensions.Configuration.IConfiguration'` when resolving the printer
 
-public class NetworkTestResult
-{
-    public string Host { get; set; } = "";
-    public int Port { get; set; }
-    public bool PingSucceeded { get; set; }
-    public long PingTime { get; set; }
-    public bool PortConnectable { get; set; }
-    public DateTime? ConnectionTime { get; set; }
-    public bool HttpEndpointResponds { get; set; }
-    public HttpStatusCode? HttpStatusCode { get; set; }
-    public Exception? Exception { get; set; }
-    
-    public bool AllTestsPassed => PingSucceeded && PortConnectable && HttpEndpointResponds;
-}
-```
+**Cause:** `AddFisCatPrinter` and `AddEfpPrinter` bind their options with `BindConfiguration("FisCatPrinterOptions")` / `BindConfiguration("EfpPrinterOptions")`, which needs an `IConfiguration` in the container. A bare `ServiceCollection` has none.
 
-## 🔧 System Configuration Verification
+**Fix:** Use the generic host (or `WebApplication`/`MauiApp` builder), or register an `IConfiguration` yourself. Also call `services.AddLogging()` if no host does it for you, because both implementations resolve `ILogger<T>`.
 
-### Configuration Validation
+---
 
-```csharp
-public class ConfigurationValidator
-{
-    public async Task<ConfigurationValidationResult> ValidateCompleteSetupAsync(
-        CancellationToken cancellationToken)
-    {
-        var result = new ConfigurationValidationResult();
-        
-        // Validate printer connectivity
-        var diagnostics = new FiscalPrinterDiagnostics(_fiscalPrinter, _printerContext);
-        var diagnosticResults = await diagnostics.RunCompleteDiagnosticsAsync(cancellationToken);
-        result.ConnectivityValid = diagnosticResults.AllTestsPassed;
-        
-        // Validate transaction limits
-        result.TransactionLimitsValid = await ValidateTransactionLimitsAsync(cancellationToken);
-        
-        // Validate currency configuration
-        result.CurrencyConfigValid = await ValidateCurrencyConfigurationAsync(cancellationToken);
-        
-        // Validate payment methods
-        result.PaymentMethodsValid = await ValidatePaymentMethodsAsync(cancellationToken);
-        
-        return result;
-    }
+## Connection
 
-    private async Task<bool> ValidateTransactionLimitsAsync(CancellationToken cancellationToken)
-    {
-        try
-        {
-            var receiptLimitResult = await _fiscalPrinter.ReadSubTotalLimitAsync(cancellationToken);
-            var invoiceLimitResult = await _fiscalPrinter.ReadInvoiceSubTotalLimitAsync(cancellationToken);
-            
-            return receiptLimitResult.IsSuccess && receiptLimitResult.Value > 0 &&
-                   invoiceLimitResult.IsSuccess && invoiceLimitResult.Value > 0;
-        }
-        catch
-        {
-            return false;
-        }
-    }
-
-    private async Task<bool> ValidateCurrencyConfigurationAsync(CancellationToken cancellationToken)
-    {
-        try
-        {
-            var euroRateResult = await _fiscalPrinter.ReadEuroRateAsync(cancellationToken);
-            return euroRateResult.IsSuccess && euroRateResult.Value > 0;
-        }
-        catch
-        {
-            return false;
-        }
-    }
-
-    private async Task<bool> ValidatePaymentMethodsAsync(CancellationToken cancellationToken)
-    {
-        try
-        {
-            var customPaymentsResult = await _fiscalPrinter.ReadCustomPaymentNameAsync(cancellationToken);
-            if (customPaymentsResult.IsSuccess && customPaymentsResult.Value.Any())
-            {
-                // First payment must be "AFR"
-                return customPaymentsResult.Value[0] == "AFR";
-            }
-            return true; // No custom payments configured is valid
-        }
-        catch
-        {
-            return false;
-        }
-    }
-}
-
-public class ConfigurationValidationResult
-{
-    public bool ConnectivityValid { get; set; }
-    public bool TransactionLimitsValid { get; set; }
-    public bool CurrencyConfigValid { get; set; }
-    public bool PaymentMethodsValid { get; set; }
-    
-    public bool AllValid => ConnectivityValid && TransactionLimitsValid && 
-                           CurrencyConfigValid && PaymentMethodsValid;
-}
-```
-
-## 📱 Integration-Specific Issues
-
-### Blazor-Specific Issues
-
-#### Problem: SignalR connection failures
-**Solutions:**
-```csharp
-// Implement reconnection logic
-public class ResilientSignalRConnection
-{
-    private HubConnection? _connection;
-    private readonly ILogger _logger;
-
-    public async Task StartWithRetryAsync(int maxRetries = 5)
-    {
-        for (int i = 0; i < maxRetries; i++)
-        {
-            try
-            {
-                _connection = new HubConnectionBuilder()
-                    .WithUrl("/fiscalprinter-hub")
-                    .WithAutomaticReconnect(new[] { TimeSpan.Zero, TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(10) })
-                    .Build();
-
-                await _connection.StartAsync();
-                _logger.LogInformation("SignalR connected successfully");
-                return;
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning($"SignalR connection attempt {i + 1} failed: {ex.Message}");
-                if (i == maxRetries - 1) throw;
-                await Task.Delay(TimeSpan.FromSeconds(Math.Pow(2, i)));
-            }
-        }
-    }
-}
-```
-
-### MAUI-Specific Issues
-
-#### Problem: Platform-specific compilation errors
-**Solutions:**
-```csharp
-// Use conditional compilation for platform-specific code
-#if ANDROID
-    // Android-specific implementation
-#elif IOS
-    // iOS-specific implementation
-#elif WINDOWS
-    // Windows-specific implementation
-#endif
-```
-
-## 📊 Performance Issues
-
-### Slow Response Times
+### Every call fails after a delay, or immediately with a connection error
 
 **Symptoms:**
-- Operations take longer than expected
-- Timeouts in user interface
-- Poor user experience
 
-**Solutions:**
-1. **Implement connection pooling**
-   ```csharp
-   services.Configure<HttpClientFactoryOptions>(options =>
-   {
-       options.HttpClientActions.Add(client =>
-       {
-           client.Timeout = TimeSpan.FromSeconds(30);
-       });
-   });
-   ```
+| Implementation | What you see |
+|---|---|
+| Legacy AEE | `ClientError` → `CommandError` with `ResponseCode` `"TIMEOUT"` (after up to 30 s) or `"ERROR"` (connection refused, non-success HTTP status, other transport failure) |
+| eFP | `ClientError` → `CommandError` with `ResponseCode` `"Timeout"` (after 30 s), `"ConnectionError"`, or `"HTTP<status>"` (for example `"HTTP404"`) |
 
-2. **Use async operations properly**
-   ```csharp
-   // Good: Proper async usage
-   public async Task<Result> ProcessReceiptAsync()
-   {
-       var result = await _fiscalPrinter.PrintReceiptAsync(receipt, null, false, cancellationToken);
-       return result;
-   }
+**Causes and fixes:**
 
-   // Bad: Blocking async calls
-   public Result ProcessReceiptBad()
-   {
-       var result = _fiscalPrinter.PrintReceiptAsync(receipt, null, false, CancellationToken.None).Result;
-       return result;
-   }
-   ```
+- **Wrong address.** The legacy service uses `FisCatPrinterOptions.BaseAddress` (default `http://127.0.0.1:15000`). eFP uses `EfpPrinterOptions.PrinterUri` (default `http://127.0.0.1:15001`) and posts to `{PrinterUri}/Request2`. Check the configuration sections `FisCatPrinterOptions` / `EfpPrinterOptions`, and remember that `configureAction` and `postConfigureAction` run after binding and override it.
+- **Wrong implementation for the device.** Make sure the registered package matches the printer software: `Szintezis.FisCat.Aee` for the legacy FisCat AEE service, `Szintezis.FisCat.Aee.eFP` for eFP.
+- **Printer software not running, or blocked by a firewall.** Open the base address from the same machine or device, or check that something is listening on the port.
+- **Android or emulator networking.** `127.0.0.1` means the device itself. Use the address under which the printer service is reachable from the device.
 
-3. **Cache frequently accessed data**
-   ```csharp
-   public class CachedConfigurationService
-   {
-       private readonly IMemoryCache _cache;
-       
-       public async Task<decimal> GetEuroRateAsync()
-       {
-           if (_cache.TryGetValue("euro_rate", out decimal rate))
-               return rate;
-               
-           var result = await _fiscalPrinter.ReadEuroRateAsync(CancellationToken.None);
-           if (result.IsSuccess)
-           {
-               _cache.Set("euro_rate", result.Value, TimeSpan.FromMinutes(5));
-               return result.Value;
-           }
-           
-           return 0;
-       }
-   }
-   ```
+The `HttpClient` timeout is fixed at **30 seconds** in both implementations and is not part of the options.
 
-## 📞 When to Contact Support
+---
 
-### Technical Support Scenarios
+## Initialization and state
 
-Contact technical support when you encounter:
+### `State` stays `Initializing` and `UntilInitialized` never completes
 
-1. **Hardware Failures**
-   - Printing mechanism errors that persist after power cycling
-   - Sensor malfunctions (cover, paper sensors)
-   - Physical damage to printer components
+**Cause:** Nothing calls `IFiscalPrinterService.InitializeAsync`. The library does not start initialization automatically.
 
-2. **Firmware Issues**
-   - Printer responds but gives unexpected results
-   - Firmware corruption symptoms
-   - Need for firmware updates
-
-3. **Configuration Problems**
-   - Unable to configure printer despite following documentation
-   - Regulatory compliance questions
-   - Custom integration requirements
-
-### Information to Provide
-
-When contacting support, include:
+**Fix:** Call it once at startup, for example from a hosted service (see [Background Services](Background-Services)):
 
 ```csharp
-public class SupportInformation
-{
-    public string PrinterModel { get; set; }
-    public string FirmwareVersion { get; set; }
-    public string LibraryVersion { get; set; }
-    public string ApplicationFramework { get; set; } // Blazor, MAUI, etc.
-    public List<string> RecentErrors { get; set; }
-    public string NetworkConfiguration { get; set; }
-    public DiagnosticResults DiagnosticResults { get; set; }
-}
-
-// Generate support information
-public async Task<SupportInformation> GenerateSupportInfoAsync()
-{
-    var diagnostics = new FiscalPrinterDiagnostics(_fiscalPrinter, _printerContext);
-    var diagnosticResults = await diagnostics.RunCompleteDiagnosticsAsync(CancellationToken.None);
-    
-    return new SupportInformation
-    {
-        PrinterModel = "FisCat Printer", // Get from printer diagnostics
-        FirmwareVersion = "1.0.0", // Extract from diagnostic data
-        LibraryVersion = Assembly.GetAssembly(typeof(IFiscalPrinterService))?.GetName().Version?.ToString(),
-        ApplicationFramework = "Blazor Server/.NET 9",
-        RecentErrors = GetRecentErrors(),
-        NetworkConfiguration = GetNetworkConfig(),
-        DiagnosticResults = diagnosticResults
-    };
-}
+await printer.InitializeAsync(ct);
+await printerContext.UntilInitialized(ct);   // completes on success or failure
+if (!printerContext.Initialized) { /* state is Error */ }
 ```
 
-## 🏁 Best Practices for Prevention
+On legacy AEE, calling only `RefreshStatusAsync` changes `State` to `Usable`/`Warning`, but `Initialized` stays `false` and `UntilInitialized` does not complete. On eFP, a successful `RefreshStatusAsync` also completes initialization.
 
-### Proactive Monitoring
+### `State` is `Error` right after initialization
 
-1. **Implement health checks**
-   ```csharp
-   public class FiscalPrinterHealthCheck : IHealthCheck
-   {
-       public async Task<HealthCheckResult> CheckHealthAsync(
-           HealthCheckContext context,
-           CancellationToken cancellationToken = default)
-       {
-           try
-           {
-               await _printerContext.UntilInitialized(cancellationToken);
-               
-               if (_printerContext.State == PrinterStatusType.Usable)
-                   return HealthCheckResult.Healthy("Fiscal printer operational");
-               else
-                   return HealthCheckResult.Degraded($"Fiscal printer status: {_printerContext.State}");
-           }
-           catch (Exception ex)
-           {
-               return HealthCheckResult.Unhealthy("Fiscal printer not accessible", ex);
-           }
-       }
-   }
-   ```
+| Implementation | Cause | Fix |
+|---|---|---|
+| Legacy AEE | An [initialization plugin](Initialization-Plugins) returned `false` or threw. The remaining plugins were skipped. The log contains the plugin's type name. | Fix the plugin's precondition (for example the platform driver) and call `InitializeAsync` again. A failed initialization can be retried. |
+| eFP | The status read during `InitializeAsync` failed, usually because the printer is unreachable (see [Connection](#connection)). | Fix the connection, then call `InitializeAsync` again or `RefreshStatusAsync`. |
 
-2. **Set up automated alerts**
-3. **Regular configuration backups**
-4. **Scheduled maintenance windows**
-5. **Staff training on common procedures**
+Legacy AEE does not contact the printer during `InitializeAsync`. After success, `Status` is an all-`false` placeholder (including `DayOpened = false`) until the first `RefreshStatusAsync` or printer operation. Call `RefreshStatusAsync` after initialization if you display the status.
 
-## Related Topics
+### Status never changes, or `State` changes without an event
 
-- **[Error Handling](Error-Handling)** - Comprehensive error management strategies
-- **[Best Practices](Best-Practices)** - Operational excellence guidelines
-- **[System Configuration](System-Configuration)** - Proper configuration setup
-- **[Status Monitoring](Status-Monitoring)** - Real-time monitoring implementation
+- **Nothing polls the printer.** `Status` is updated only by `RefreshStatusAsync` and by the status reads inside operations (legacy AEE reads status before most operations; eFP updates it after a document is closed). If you need live status, call `RefreshStatusAsync` on a timer. See [Status Monitoring](Status-Monitoring).
+- **`PrinterStateChangedEvent` is published only when the `Status` value changes.** On legacy AEE, `SetErrorState` stores an all-`false` status. If the next successful read is also all `false`, `State` goes back to `Usable` without an event. Read `IPrinterContext.State` after each refresh instead of relying only on events.
+
+### Events never arrive
+
+- The only delivery path is the `Action<object>` that your `eventPublisherConfiguration` returns (`sp => evt => …`). There is no `event` member to subscribe to. Check that the delegate forwards the objects to your handler, and that your handler pattern-matches the right types: `PrinterStateChangedEvent`, `PrinterWarningEvent`, `DocumentOutputTypeChangedEvent`.
+- `DocumentOutputTypeChangedEvent` is raised only when the value actually changes.
+- The delegate is called synchronously, sometimes while the context holds its internal lock. Keep the handler short, don't block in it, don't call back into the printer synchronously, and marshal to the UI thread yourself (Blazor `InvokeAsync`, MAUI `MainThread`).
+- With keyed registrations, each key has its own context and publisher.
+
+See [Event-Driven Architecture](Event-Driven-Architecture).
+
+### Both implementations registered: wrong state or wrong capabilities
+
+**Cause:** `AddFisCatPrinter` and `AddEfpPrinter` were both called **without** a `serviceKey`. `IPrinterContext` is added with `TryAdd`, so the **first** registration's context wins, while `IFiscalPrinterService` resolves to the **last** registration. The service then updates a context that belongs to the other implementation. As a result, `SupportsElectronicReceipts` is wrong, and events come from the wrong publisher.
+
+**Fix:** Pass distinct `serviceKey`s and resolve the service and the context with the **same** key (`GetRequiredKeyedService<IFiscalPrinterService>(key)`, `GetRequiredKeyedService<IPrinterContext>(key)` or `[FromKeyedServices(key)]`). If you want un-keyed injection, forward the un-keyed types to the chosen keyed pair. See [Installation and Setup](Installation-and-Setup).
+
+---
+
+## Printer conditions
+
+### `DisplayDisconnectedError`
+
+**Cause:** The printer reports that the VFD customer display is disconnected, and the printer is not in self-service mode (`Status.VfdDisplayDisconnected = true`, `Status.SelfServiceMode = false`).
+
+- Legacy AEE: the open and print methods (receipt, invoice, empties ticket, return, storno) and `DisplayItemAsync` fail.
+- eFP: **every** command except read-only ones (status, diagnostics, drawer data, document, report data, custom payment names) fails. The check uses the last status the printer reported. If the condition appears in a command's response, that command has already been executed even though an error is returned.
+
+**Fix:** Reconnect or power the customer display, then call `RefreshStatusAsync`. Reading the status is always allowed, and it updates the stored status so that commands are accepted again. Then retry the operation. On eFP, check with `ReadDocumentAsync`/`IsDocumentSuccessfullyPrintedAsync` whether a document affected by this already completed.
+
+### Paper out or cover open
+
+**Symptom:** `ClientError` → `CommandError` with `ResponseCode` `"E224"` (paper) or `"E234"` (cover) on legacy AEE, which checks the status before the operation, or the printer's `F224`/`F234` on eFP. `Status.PaperError` / `Status.PrinterCover` is `true` and `State` is `Warning`.
+
+**Fix:** Load paper or close the cover, call `RefreshStatusAsync`, then retry. For documents that were being printed, follow the retry rules in [Error Handling](Error-Handling).
+
+### `ManualReprintRequired` is `true` after a paper problem (eFP)
+
+**Meaning:** The document is fiscally **complete**; only its paper output failed. This is reported as success. It applies to paper sales receipts and invoices that closed while a paper or cover problem was reported, and to returns, storno and empties tickets whose close returned `F224`/`F234`.
+
+**Fix:** Do **not** print the document again; that would create a second fiscal document. Fix the paper or cover, then reprint the output with `ReprintLastOutputAsync` (eFP only). See [Electronic Receipts and Reprint](Electronic-Receipts-and-Reprint).
+
+### `AlreadyPrintedError` on a retry
+
+**Meaning:** This is not a failure. The document you are retrying (identified by the `receiptNo` you passed) has already been completed by the printer. Mark it as done in your application using the number you saved, and don't print it again. See the retry pattern in [Error Handling](Error-Handling).
+
+### `AutomaticCancellationFailedError` (legacy AEE)
+
+**Cause:** An earlier receipt was left open, and the service could not cancel it before opening the new document.
+
+**Fix:** Inspect `Reasons` (usually a paper, cover or connection problem). Fix it, call `ReceiptCancelAsync`, and retry.
+
+### eFP return: "The return receipt cannot be safely resumed"
+
+**Cause:** `PrintReturnAsync(returnReceipt, receiptNo)` with a non-null `receiptNo` only continues a return that was opened by the **same service instance**. `IFiscalPrinterService` is registered as transient, so a freshly resolved instance does not know the open return. Passing a saved number to `PrintReturnOpenAsync` returns `AlreadyPrintedError` if that return completed, and this error otherwise.
+
+**Fix:** Keep one service instance for the open and print calls of a document, or call `PrintReturnAsync(returnReceipt, receiptNo: null)` to open and print in one call. See [Returns and Storno](Returns-and-Storno).
+
+---
+
+## Fiscal day
+
+### `DayOpenedError` when writing configuration (legacy AEE)
+
+**Cause:** `SetPropertiesAsync`, `SetReceiptLimitAsync`, `SetInvoiceLimitAsync`, `SetEuroRateAsync` and `SetCustomForeignCurrencyAsync` require the fiscal day to be **closed**.
+
+**Fix:** Write the configuration before the day is opened (before the first pay-in), or after the Z report (`PrintCloseDayAsync`). `WriteCustomPaymentNameAsync` does not perform this check. eFP does not check either; the printer itself may reject the command with its own error code. See [System Configuration](System-Configuration).
+
+### `SalesOver24HoursError` or `Status.SalesOver24Hours`
+
+**Cause:** The fiscal day has been open for more than 24 hours. Legacy AEE refuses document operations with `SalesOver24HoursError`. eFP does not create this error; the condition is visible in `Status.SalesOver24Hours` after a status read, and any rejection comes from the printer as a `CommandError`.
+
+**Fix:** Close the day with `PrintCloseDayAsync` (Z report), then open a new one with `PayInReceiptAsync` (it opens the day when it is closed), or use `ReOpenDayAsync(tenders)`. On legacy AEE, `ReOpenDayAsync` performs the close and the open in one call. See [Reporting and Compliance](Reporting-and-Compliance) and [Cash Operations](Cash-Operations).
+
+### `DayClosedError` (legacy AEE)
+
+**Cause:** A document, report or cash operation was attempted while no fiscal day was open.
+
+**Fix:** Open the day with `PayInReceiptAsync`.
+
+---
+
+## Document content (legacy AEE)
+
+| Error | Cause | Fix |
+|---|---|---|
+| `InvalidVatCodeError` | An item `VatCode` or a `TaxDiscount.TaxLetter` is not `A`–`E`. | Map your VAT categories to the printer's letters. |
+| `SubTotalMismatchError` | The printer's subtotal differs from `TotalAmount`. The document has been cancelled. Compare `Expected` (your total) and `Actual` (the printer's). | Make `TotalAmount` match the sum the printer computes from price × quantity, discounts and tax discounts. |
+| `FiscalReceiptNotOpenedError` | `Print…Async` was called without a successful `…OpenAsync` before it. | Call the matching open method first. |
+| `FiscalReceiptOpenedError` / `NonFiscalReceiptOpenedError` | A document is still open on the printer. | Cancel it (`ReceiptCancelAsync`, `InvoiceCancelAsync`, `EmptiesTicketCancelAsync`, `NonFiscalCancelAsync`) and retry. |
+| `FirstCustomPaymentNameError`, `TooManyCustomPaymentNamesError`, `CustomPaymentNameTooLongError` | `WriteCustomPaymentNameAsync`: the first name is not `"AFR"`, there are more than 8 names, or a name is longer than 13 characters. | See [Payment Configuration](Payment-Configuration). |
+| `TooManyCurrenciesError` | More than 5 custom currencies. | See [Currency Configuration](Currency-Configuration). |
+
+---
+
+## Features missing on the legacy printer
+
+### `ReceiptReprintNotSupportedError` / `ReceiptQrCodeRedisplayNotSupportedError`
+
+**Cause:** The legacy `Szintezis.FisCat.Aee` implementation always returns these errors from `ReprintLastOutputAsync` and `RedisplayReceiptQrCodeAsync`.
+
+**Fix:** Hide the actions when `IPrinterContext.SupportsElectronicReceipts` is `false` (and when `CanReprint` is `false`, which is always the case on legacy AEE).
+
+### No electronic receipt is produced
+
+- **Legacy AEE** never produces electronic receipts (`SupportsElectronicReceipts = false`). Its context still reports `OutputType = Electronic` by default, but every document is printed on paper. Base your UI on `SupportsElectronicReceipts`, not on `OutputType`.
+- **eFP** applies `IPrinterContext.OutputType` only to sales receipts and invoices. Returns, storno and empties tickets are always printed on paper. Pay-in, pay-out and change payment use `EfpPrinterOptions.PaymentMovementReceiptOutputType` (default `Paper`). Set the output type **before** opening the document.
+
+### A cancelled sale produced no document (eFP) or a cancelled document (legacy AEE)
+
+With `documentCanceled: true`, legacy AEE prints the document and then cancels it on the printer. eFP returns `Ok` immediately without contacting the printer, so no fiscal document exists. Use `IPrinterContext.OpenDrawerForCanceledDocuments` to decide whether to open the drawer.
+
+---
+
+## Collecting information for support
+
+- The failed result: error types, `ErrorCode` metadata, every `CommandError.ResponseCode`/`ResponseMessage`, and the eFP `"Status"` metadata on `ClientError`.
+- `IPrinterContext.State` and `Status` at the time of the failure.
+- The output of `ReadDiagnAsync` (`ApNum` and other printer-specific values).
+- The implementation package and version, and the configured `BaseAddress`/`PrinterUri`.
+- Logs (and traces, if enabled) around the failure.
+
+## Related pages
+
+- [Error Handling](Error-Handling)
+- [Status Monitoring](Status-Monitoring)
+- [Printer Implementations](Printer-Implementations)
+- [Installation and Setup](Installation-and-Setup)
+- [API Reference](API-Reference)

@@ -1,439 +1,160 @@
 ﻿# Core Architecture
 
-Understanding the CronisNext Fiscal Printer Library's architecture helps you build robust, maintainable applications with proper separation of concerns and error handling.
+How the library is structured and how the public pieces interact. Only behaviour that applications can observe is described here; the implementations are closed source.
 
-## Architecture Overview
-
-The library follows **clean architecture principles** with clear separation between abstraction and implementation:
+## Layers
 
 ```mermaid
-graph TB
-    A[Your Application] --> B[CronisNext.FiscalPrinter.Abstractions]
-    B --> C[Szintezis.FisCat.Aee Implementation]
-    C --> D[FisCat Hardware]
-    
-    E[Telemetry Proxy] -.-> B
-    F[Status Monitoring] -.-> B
-    G[Event Publishing] -.-> B
+flowchart TD
+    App[Your application] --> Svc[IFiscalPrinterService]
+    App --> Ctx[IPrinterContext]
+    Svc --> Impl[Implementation: Szintezis.FisCat.Aee or Szintezis.FisCat.Aee.eFP]
+    Impl --> Ctx
+    Ctx --> Pub[Action of object: your event handler]
+    Impl --> Http[HttpClient, 30 s timeout]
+    Http --> Dev[FisCat AEE service / eFP endpoint]
 ```
 
-## Core Components
+| Layer | Package | Contents |
+|---|---|---|
+| Abstractions | `CronisNext.FiscalPrinter.Abstractions` (open source) | `IFiscalPrinterService`, `IPrinterContext`, `IPrinterInitializationPlugin`, models, enums, error types, events |
+| Implementations | `Szintezis.FisCat.Aee` (legacy), `Szintezis.FisCat.Aee.eFP` (closed source) | The service, the context, HTTP transport, telemetry, a DI registration extension |
 
-### 1. Service Layer
+Applications program against the abstractions only. The implementation is chosen at registration time (see [Printer Implementations](Printer-Implementations)).
 
-**`IFiscalPrinterService`** - The main interface providing 60+ fiscal operations:
+Namespaces in the Abstractions assembly:
 
-```csharp
-public interface IFiscalPrinterService
-{
-    // Document printing
-    ValueTask<Result<PrintResponse>> PrintReceiptAsync(Receipt receipt, string? receiptNo, bool canceled, CancellationToken cancellationToken = default);
-    ValueTask<Result<PrintResponse>> PrintInvoiceAsync(Invoice invoice, string? receiptNo, bool canceled, CancellationToken cancellationToken = default);
-    
-    // Cash operations
-    ValueTask<Result<string>> PayInReceiptAsync(IList<Tender> tenders, string note, CancellationToken cancellationToken = default);
-    ValueTask<Result<string>> PayOutReceiptAsync(IList<Tender> tenders, string note, CancellationToken cancellationToken = default);
-    
-    // Reporting
-    ValueTask<Result> PrintCashierReportAsync(CancellationToken cancellationToken = default);
-    ValueTask<Result> PrintCloseDayAsync(CancellationToken cancellationToken = default);
-    
-    // Status and data
-    ValueTask<Result> RefreshStatusAsync(CancellationToken cancellationToken = default);
-    ValueTask<Result<List<PaymentResponse>>> ReadXDataAsync(CancellationToken cancellationToken = default);
-    
-    // Configuration
-    ValueTask<Result> WriteCustomPaymentNameAsync(IList<string> customPaymentNames, CancellationToken cancellationToken = default);
-    ValueTask<Result> SetEuroRateAsync(decimal euroRate, CancellationToken cancellationToken = default);
-    
-    // ... and 50+ more methods
-}
-```
+| Namespace | Types |
+|---|---|
+| `CronisNext.FiscalPrinter.Interfaces` | `IFiscalPrinterService` |
+| `CronisNext.FiscalPrinter.Contexts` | `IPrinterContext` |
+| `CronisNext.FiscalPrinter.Plugins` | `IPrinterInitializationPlugin` |
+| `CronisNext.FiscalPrinter.Models` | Documents, responses, status, display models |
+| `CronisNext.FiscalPrinter.Enums` | All enums except `PrinterStatusType` |
+| `CronisNext.Enums` | `PrinterStatusType` |
+| `CronisNext.FiscalPrinter.Events` | `PrinterStateChangedEvent`, `PrinterWarningEvent`, `DocumentOutputTypeChangedEvent` |
+| `CronisNext.FiscalPrinter.ErrorResults` | Error types |
 
-### 2. Context Management
+## IFiscalPrinterService: the operations
 
-**`IPrinterContext`** - Centralized state manager for printer status:
+`IFiscalPrinterService` contains every printer operation: initialization and status, configuration, sales receipts, invoices, empties tickets, returns and storno, non-fiscal documents, cash movements, reports and document reading, reprint and QR code redisplay, and customer display. The full list is in the [API Reference](API-Reference).
 
-```csharp
-public interface IPrinterContext
-{
-    bool Initialized { get; }           // Is printer ready for operations
-    PrinterStatusType State { get; }    // Current operational state (Usable/Warning/Error)
-    PrinterStatus? Status { get; }      // Detailed hardware status
-    
-    void Initialize();                  // Start initialization process
-    Task UntilInitialized(CancellationToken cancellationToken); // Wait for ready state
-    void SetStatus(PrinterStatus? status);                      // Update hardware status
-    void SetErrorState();                                       // Set error condition
-}
-```
+Conventions:
 
-**State Flow:**
-```mermaid
-graph LR
-    A[Not Initialized] --> B[Initialize]
-    B --> C[Initializing...]
-    C --> D{Hardware OK?}
-    D -->|Yes| E[Initialized = true]
-    D -->|No| F[Error State]
-    E --> G[Ready for Operations]
-```
+- All operations except `InitializeAsync` and `GetMaxCustomPaymentCount` return `ValueTask<Result>` or `ValueTask<Result<T>>` (FluentResults).
+- All operations take a `CancellationToken`. It is optional everywhere except `RefreshStatusAsync(CancellationToken cancellationToken)`.
+- Document operations return a `PrintResponse` (`ApNumber`, `DocumentNumber` in `"CCCC/RRRRR"` form, `InvoiceNo`, `DocumentType`, `ManualReprintRequired`, `PrinterStatus`).
 
-### 3. Status Monitoring
+Lifetime and state:
 
-Real-time hardware monitoring through automatic background services:
+- Registered as **transient**. Each resolution is a new telemetry proxy around a new service instance.
+- The legacy AEE service keeps no state between calls; it reads the printer status at the start of most operations.
+- The eFP service keeps some per-document state in the instance: the output type of the document it opened (used to compute `ManualReprintRequired`) and a return it opened (a return can only be resumed by the instance that opened it). **Use the same `IFiscalPrinterService` instance for the open and print calls of one document.**
+- The printer is a single device. Serialize printer operations in your application; the library does not queue concurrent calls.
+
+## IPrinterContext: the shared state
+
+`IPrinterContext` is a **singleton** per registration. It holds the state shared by all service instances and publishes events.
+
+| Member | Purpose |
+|---|---|
+| `bool Initialized` | Initialization succeeded and a status is present. |
+| `PrinterStatusType State` | `Initializing`, `Usable`, `Warning` or `Error`. |
+| `PrinterStatus? Status` | Last known printer status flags. |
+| `Task UntilInitialized(CancellationToken)` | Completes when initialization finishes, successfully **or not**. Check `Initialized` afterwards. |
+| `DocumentOutputType OutputType` | Output for sales receipts and invoices (eFP). Default `Electronic`. |
+| `void SetOutputType(DocumentOutputType)`, `void SwapOutputType()` | Change the output type; publishes `DocumentOutputTypeChangedEvent` when the value changes. |
+| `bool SupportsElectronicReceipts` | `false` on legacy AEE, `true` on eFP. |
+| `bool OpenDrawerForCanceledDocuments` | `true` on legacy AEE, `false` on eFP. A hint for the application. |
+| `bool CanReprint`, `void EnableReprint()` | An application-maintained "reprint allowed" flag. Always `false` on legacy AEE; on eFP set by `EnableReprint()` and cleared by every `SetOutputType` call. |
+| `void PushWarning(string)` | Publishes a `PrinterWarningEvent`. |
+| `TryBeginInitialization()`, `CompleteInitialization()`, `FailInitialization()`, `SetErrorState()`, `SetStatus(PrinterStatus?)` | Used by implementations and [initialization plugins](Initialization-Plugins). Applications normally don't call them. |
+
+### State machine
 
 ```mermaid
-graph LR
-    A[Hardware] --> B[RefreshStatusAsync]
-    B --> C[PrinterStatus Response]
-    C --> D[IPrinterContext.SetStatus]
-    D --> E[State Evaluation]
-    E --> F[PrinterStatusType Update]
-    F --> G[Event Publication]
-    G --> H[UI Updates]
-    
-    I[Background Service 5 Second Interval] -.-> B
+stateDiagram-v2
+    [*] --> Initializing
+    Initializing --> Usable: CompleteInitialization / SetStatus (no problem flags)
+    Initializing --> Error: FailInitialization / SetErrorState
+    Usable --> Warning: SetStatus (problem flag set)
+    Warning --> Usable: SetStatus (no problem flags)
+    Usable --> Error: SetErrorState
+    Warning --> Error: SetErrorState
+    Error --> Usable: SetStatus (no problem flags)
+    Error --> Warning: SetStatus (problem flag set)
 ```
 
-**Status Types:**
-- **`Usable`** - Ready for operations
-- **`Warning`** - Non-critical issues (e.g., low battery, display disconnected)
-- **`Error`** - Critical issues preventing operations (e.g., cover open, paper error)
+- `SetStatus` sets `Warning` if any of these is true: `VfdDisplayDisconnected` (unless `SelfServiceMode`), `PrinterCover`, `PaperError`, `SalesOver24Hours`, `LowBattery`, `PrintingMechanismFailure`, `UserSuspend`, `ErrorComm`. Otherwise `Usable`. It publishes `PrinterStateChangedEvent` only when the status value actually changed, so a state change without a status change (for example `Error` back to `Usable` when the new flags equal the placeholder status stored by `SetErrorState`) is not announced. Read `State` after `RefreshStatusAsync` instead of relying only on events.
+- `SetErrorState` sets `Error` and always publishes. The eFP context also sets `Status.ErrorComm = true`; the legacy context leaves it `false`.
+- Both implementations call `SetStatus` from `RefreshStatusAsync`, and `SetErrorState` when a status read fails. The legacy AEE service also updates the status before most operations; the eFP service after closing a document.
+- **Nothing polls automatically.** If you want a live status, call `RefreshStatusAsync` periodically (see [Background Services](Background-Services)).
 
-### 4. Error Handling
+### Initialization
 
-All operations return **`Result<T>`** from FluentResults for comprehensive error management:
+`IFiscalPrinterService.InitializeAsync` drives initialization through the context:
 
-```csharp
-public class Result<T>
-{
-    public bool IsSuccess { get; }
-    public bool IsFailed { get; }
-    public T Value { get; }              // Available when IsSuccess = true
-    public List<Error> Errors { get; }   // Available when IsFailed = true
-    
-    public bool HasError<TError>() where TError : Error;  // Check for specific error types
-}
-```
+| | Legacy AEE | eFP |
+|---|---|---|
+| What it does | Runs registered `IPrinterInitializationPlugin`s in `Order`; does not contact the printer | Reads the printer status |
+| Success | All plugins returned `true` (or none registered) | Status read succeeded; status stored |
+| Failure | A plugin returned `false` or threw: `FailInitialization` (state `Error`), remaining plugins skipped | Status read failed: `FailInitialization` (state `Error`) |
+| Repeated calls | Return immediately while in progress or after success; a failed initialization can be retried | Same |
 
-**Error Hierarchy:**
-```mermaid
-graph TD
-    A[Error Base] --> B[Hardware Errors]
-    A --> C[Communication Errors]  
-    A --> D[Business Logic Errors]
-    A --> E[Configuration Errors]
-    
-    B --> F[PrinterCoverOpenError]
-    B --> G[PaperError]
-    C --> H[CommunicationTimeoutError]
-    D --> I[ReceiptNumberError]
-```
+On eFP, a successful `RefreshStatusAsync` also completes initialization if it has not completed yet.
 
-## Layered Architecture
+## Events
 
-### Abstraction Layer (`CronisNext.FiscalPrinter.Abstractions`)
+Events are records published by the context through the `Action<object>` you return from `eventPublisherConfiguration` at registration:
 
-Contains all **interfaces, models, and enums** your application interacts with:
+| Event | Published when |
+|---|---|
+| `PrinterStateChangedEvent(PrinterStatusType State, PrinterStatus Status)` | Initialization starts, the status value changes, or the error state is set |
+| `PrinterWarningEvent(string Message)` | `PushWarning` is called (for example by a plugin) |
+| `DocumentOutputTypeChangedEvent(DocumentOutputType OutputType)` | The output type changes |
 
-```
-├── Interfaces/
-│   ├── IFiscalPrinterService.cs      # Main service interface
-│   ├── IPrinterContext.cs            # State management
-│   └── ICustomerDisplayService.cs    # Display operations
-├── Models/
-│   ├── Receipt.cs                    # Sales receipt model
-│   ├── Invoice.cs                    # Business invoice model
-│   ├── PrinterStatus.cs              # Hardware status
-│   └── PaymentResponse.cs            # Cash drawer data
-├── Enums/
-│   ├── PaidMode.cs                   # 24 payment methods
-│   ├── PrinterStatusType.cs          # Status categories
-│   └── ReceiptType.cs                # Document types
-└── Results/
-    └── PrintResponse.cs              # Operation results
-```
+No other events exist. The action is called synchronously, possibly while the context holds a lock: keep it short, don't block, and don't call the printer from it. See [Event-Driven Architecture](Event-Driven-Architecture).
 
-### Implementation Layer (`Szintezis.FisCat.Aee`)
+## Results and errors
 
-Provides concrete implementation for **FisCat printer hardware**:
+The library uses [FluentResults](https://github.com/altmann/FluentResults). Expected failures are returned, not thrown:
 
-```
-├── Services/
-│   ├── FisCatPrinterService.cs           # Main implementation
-│   ├── FisCatPrinterServiceTelemetryProxy.cs  # Instrumentation wrapper
-│   └── UpdateFiscalPrinterHostedService.cs    # Background monitoring
-├── Extensions/
-│   └── ServiceCollectionExtensions.cs    # DI registration
-├── Models/
-│   └── Internal implementation models
-└── Communication/
-    └── HTTP client configuration
-```
+- Error types derive from `ErrorBase : FluentResults.Error` and carry an `ErrorCode` metadata entry (the class name).
+- Lower-level errors are frequently wrapped in a `ClientError`; printer error codes arrive as `CommandError(ResponseCode, ResponseMessage)`. Use `result.HasError<T>()`, which searches nested reasons.
+- `ReceiptReprintNotSupportedError` and `ReceiptQrCodeRedisplayNotSupportedError` signal unsupported features (legacy AEE).
 
-## Dependency Injection Configuration
+Exceptions remain for invalid arguments and cancellation. Details: [Error Handling](Error-Handling).
 
-The library uses a **proxy pattern** for telemetry and instrumentation:
+## Initialization plugins
 
-```csharp
-services.AddFisCatPrinter(uri, eventConfig)
-```
+`IPrinterInitializationPlugin` (`int Order`, `Task<bool> InitializeAsync(IPrinterContext, CancellationToken)`) lets the host run platform-specific setup, such as initializing a USB driver on Android, before the printer is used. Plugins are registered in DI and resolved as `IEnumerable<IPrinterInitializationPlugin>`. **Only the legacy AEE implementation runs them.** See [Initialization Plugins](Initialization-Plugins).
 
-**What gets registered:**
+## Telemetry
 
-| Interface | Implementation | Lifetime | Purpose |
-|-----------|---------------|----------|---------|
-| `IFiscalPrinterService` | `FisCatPrinterServiceTelemetryProxy` | Scoped | Main API with telemetry |
-| `IPrinterContext` | `PrinterContext` | Singleton | State management |
-| `ICustomerDisplayService` | `CustomerDisplayService` | Scoped | Display operations |
-| `UpdateFiscalPrinterHostedService` | Background service | Singleton | Status monitoring |
+The `IFiscalPrinterService` registered in DI is a proxy that wraps each call in an `Activity`.
 
-**Telemetry Proxy Pattern:**
-```mermaid
-graph LR
-    A[Your Code] --> B[IFiscalPrinterService]
-    B --> C[TelemetryProxy]
-    C --> D[Logging & Metrics]
-    C --> E[Actual Implementation]
-    E --> F[Hardware]
-```
+| Implementation | Activity source | Subscribe with |
+|---|---|---|
+| Legacy AEE | `Szintezis.FisCat.Aee` | `tracing.AddFisCatInstrumentation()` (namespace `CronisNext.Core.Telemetry`) |
+| eFP | `Szintezis.FisCat.Aee.Efp` | `tracing.AddSource(EfpServiceExtensions.ActivitySourceName)` |
 
-## Event-Driven Architecture
+The OpenTelemetry SDK and exporters are not included; add them to your host.
 
-The library supports **event publishing** for real-time UI updates:
+## Registration and keys
 
-```csharp
-services.AddFisCatPrinter(
-    fisCatUri: new Uri("http://localhost:8080"),
-    eventPublisherConfiguration: serviceProvider => eventData => 
-    {
-        // Publish to your event system
-        var eventAggregator = serviceProvider.GetRequiredService<IEventAggregator>();
-        eventAggregator.PublishAsync(new FiscalPrinterEvent { Data = eventData });
-        
-        // Or SignalR for web apps
-        var hubContext = serviceProvider.GetRequiredService<IHubContext<FiscalPrinterHub>>();
-        hubContext.Clients.All.SendAsync("FiscalPrinterEvent", eventData);
-    });
-```
+`AddEfpPrinter` / `AddFisCatPrinter` register:
 
-## Communication Architecture
+| Service | Lifetime |
+|---|---|
+| `IFiscalPrinterService` | Transient |
+| `IPrinterContext` | Singleton (`TryAdd`) |
+| Typed `HttpClient` | 30 s timeout |
 
-**HTTP-based communication** with the FisCat printer service:
+With `serviceKey: null` these are ordinary registrations; with a key they are keyed services (`[FromKeyedServices(key)]`, `GetRequiredKeyedService<T>(key)`). A service and the context it uses always share the same key. When both implementations live in one container they must have distinct keys. See [Installation & Setup](Installation-and-Setup#registering-both-implementations).
 
-```mermaid
-graph TB
-    A[Your Application] --> B[IFiscalPrinterService]
-    B --> C[HTTP Client]
-    C --> D[FisCat Service Port 8080]
-    D --> E[Printer Hardware]
-    
-    F[Background Monitor] --> C
-    G[Status Updates] -.-> F
-```
+## Related pages
 
-**Connection Management:**
-- **Persistent HTTP client** with connection pooling
-- **Automatic retry** with exponential backoff
-- **Timeout configuration** (default: 30 seconds)
-- **Keep-alive** for optimal performance
-
-## Memory Management
-
-The library is designed for **long-running applications** with proper resource management:
-
-### Singleton Context
-```csharp
-// IPrinterContext is singleton - shared across all requests
-services.AddSingleton<IPrinterContext, PrinterContext>();
-```
-
-### Scoped Services
-```csharp
-// IFiscalPrinterService is scoped - new instance per request/operation
-services.AddScoped<IFiscalPrinterService, FisCatPrinterServiceTelemetryProxy>();
-```
-
-### Background Services
-```csharp
-// Automatic status monitoring - singleton background service
-services.AddHostedService<UpdateFiscalPrinterHostedService>();
-```
-
-## Error Propagation
-
-Errors flow through the architecture layers:
-
-```mermaid
-graph TB
-    A[Hardware Error] --> B[HTTP Response]
-    B --> C[Implementation Layer]
-    C --> D[Result with Error]
-    D --> E[Telemetry Proxy]
-    E --> F[Logging & Metrics]
-    E --> G[Your Application Code]
-    G --> H[Error Handling Logic]
-```
-
-**Error Handling Chain:**
-1. **Hardware** reports error condition
-2. **Implementation** converts to specific error type
-3. **Proxy** logs error and updates metrics
-4. **Application** receives `Result<T>` with error details
-5. **User code** handles specific error types
-
-## Integration Patterns
-
-### Blazor Integration
-```csharp
-// Real-time status updates via SignalR
-@implements IAsyncDisposable
-@inject IHubConnection HubConnection
-
-protected override async Task OnInitializedAsync()
-{
-    HubConnection.On<object>("FiscalPrinterEvent", async (eventData) =>
-    {
-        await InvokeAsync(StateHasChanged);
-    });
-}
-```
-
-### MAUI Integration
-```csharp
-// Platform-specific implementations
-#if WINDOWS
-builder.Services.AddFisCatPrinter(new Uri("http://localhost:8080"), ...);
-#elif ANDROID
-builder.Services.AddAndroidFiscalPrinterServices();
-#endif
-```
-
-### Background Services
-```csharp
-public class OrderProcessingService : BackgroundService
-{
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
-    {
-        // Wait for printer initialization
-        await _printerContext.UntilInitialized(stoppingToken);
-        
-        // Process orders with fiscal printer
-        while (!stoppingToken.IsCancellationRequested)
-        {
-            await ProcessPendingOrdersAsync(stoppingToken);
-        }
-    }
-}
-```
-
-## Performance Considerations
-
-### Connection Pooling
-- HTTP client reuses connections
-- Configurable timeout and retry policies
-- Keep-alive headers for optimal performance
-
-### Caching
-- Printer status cached in `IPrinterContext`
-- Configuration data cached (exchange rates, payment names)
-- Background refresh every 5 seconds
-
-### Async Operations
-- All I/O operations are fully async
-- CancellationToken support throughout
-- Non-blocking status monitoring
-
-## Usage Example
-
-Here's a complete example showing the architecture in action:
-
-```csharp
-public class FiscalPrinterService
-{
-    private readonly IFiscalPrinterService _fiscalPrinter;
-    private readonly IPrinterContext _printerContext;
-    private readonly ILogger<FiscalPrinterService> _logger;
-
-    public FiscalPrinterService(
-        IFiscalPrinterService fiscalPrinter,
-        IPrinterContext printerContext,
-        ILogger<FiscalPrinterService> logger)
-    {
-        _fiscalPrinter = fiscalPrinter;
-        _printerContext = printerContext;
-        _logger = logger;
-    }
-
-    public async Task<Result<string>> ProcessSaleAsync(
-        List<SaleItem> items,
-        List<PaymentInfo> payments,
-        CancellationToken cancellationToken)
-    {
-        // Wait for printer initialization
-        await _printerContext.UntilInitialized(cancellationToken);
-        
-        // Check printer state
-        if (_printerContext.State != PrinterStatusType.Usable)
-        {
-            return Result.Fail($"Printer not ready: {_printerContext.State}");
-        }
-
-        // Build receipt
-        var receipt = new Receipt
-        {
-            Barcode = $"SALE{DateTime.Now:yyyyMMddHHmmss}",
-            TotalAmount = items.Sum(i => i.Total),
-            Items = items.Select(MapToReceiptItem).ToList(),
-            Payments = payments.Select(MapToReceiptPayment).ToList()
-        };
-
-        // Print receipt
-        var result = await _fiscalPrinter.PrintReceiptAsync(receipt, null, false, cancellationToken);
-        
-        if (result.IsSuccess)
-        {
-            _logger.LogInformation("Sale processed successfully: {ReceiptNo}", result.Value.ReceiptNo);
-            return Result.Ok(result.Value.ReceiptNo ?? "Unknown");
-        }
-        else
-        {
-            _logger.LogError("Sale processing failed: {Errors}", string.Join(", ", result.Errors));
-            return Result.Fail(result.Errors);
-        }
-    }
-
-    private Receipt.Item MapToReceiptItem(SaleItem item)
-    {
-        return new Receipt.Item
-        {
-            ShortName = item.Name,
-            SalesUnitTypeCode = item.Unit,
-            Precision = 0,
-            Quantity = item.Quantity,
-            GrossPrice = item.UnitPrice,
-            GrossValue = item.Total,
-            VatCode = item.VatCategory
-        };
-    }
-
-    private Receipt.Payment MapToReceiptPayment(PaymentInfo payment)
-    {
-        return new Receipt.Payment
-        {
-            Amount = payment.Amount,
-            PaidMode = payment.Method
-        };
-    }
-}
-```
-
-## Next Steps
-
-Now that you understand the architecture:
-
-1. **[Fundamental Concepts](Fundamental-Concepts)** - Learn fiscal printer concepts
-2. **[Status Monitoring](Status-Monitoring)** - Implement health monitoring
-3. **[Error Handling](Error-Handling)** - Robust error management
-4. **[Integration Patterns]()** - Platform-specific implementations
+- [Printer Implementations](Printer-Implementations)
+- [Fundamental Concepts](Fundamental-Concepts)
+- [Status Monitoring](Status-Monitoring)
+- [API Reference](API-Reference)

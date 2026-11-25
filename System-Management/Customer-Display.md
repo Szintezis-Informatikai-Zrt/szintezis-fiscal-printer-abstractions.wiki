@@ -1,904 +1,139 @@
 ﻿# Customer Display
 
-The CronisNext Fiscal Printer Library provides **comprehensive customer display management** for **real-time customer communication**, **transaction feedback**, and **enhanced point-of-sale user experience** through integrated display devices.
+The fiscal printer drives a small customer-facing display (VFD). `IFiscalPrinterService` has one method per typical POS screen (item, total, payable, payment, change, discount, idle/closed/wait messages), plus methods for free text and clearing. The implementations format the text. The fixed messages are **Hungarian** and cannot be configured.
 
-## Customer Display Architecture
+All display methods return `ValueTask<Result>` and take an optional `CancellationToken` as their last parameter.
 
-Customer display integration provides seamless communication between the POS system and customer-facing displays:
+## Methods
 
-```mermaid
-graph TD
-    A[POS Application] --> B[Display Manager]
-    B --> C[Display Commands]
-    C --> D[Hardware Interface]
-    D --> E[Customer Display]
-    
-    F[Transaction Events] --> G[Display Updates]
-    G --> H[Real-time Feedback]
-    H --> I[Customer Interface]
-    
-    J[Message Queue] --> K[Display Scheduler]
-    K --> L[Content Management]
-    L --> M[Visual Presentation]
-```
+| Method | Shows |
+|---|---|
+| `DisplayItemAsync(DisplayItem)` | Item name on row 1. Quantity + unit and value + currency on row 2 |
+| `DisplayTotalAsync(DisplayTotal)` | ` Összesen:` / total |
+| `DisplayPayableAsync(DisplayTotal)` | ` Fizetendő:` / amount payable |
+| `DisplayPaymentAsync(DisplayPayment)` | Payment name and paid amount / remaining amount |
+| `DisplayPaymentBackAsync(DisplayPaymentBack)` | ` Visszajáró:` / change |
+| `DisplayDiscountAsync(DisplayDiscount)` | `Engedmény` or `Engedmény {Percentage}%` / amount |
+| `DisplayTextAsync(DisplayText)` | Two lines of your text |
+| `DisplayTextAsync(string displayText, int time = 1000000, bool lineBreakOnSpace = false, CancellationToken ct = default)` | Free text, split into rows (see below) |
+| `DisplayOpenStateAsync()` | `Köszöntjük` / `Kedves Vásárló` |
+| `DisplayCloseStateAsync()` | `Pénztár Zárva` |
+| `DisplayRegisterLockedAsync()` | `Pénztár Zárva` (same as close state) |
+| `DisplayWaitAsync()` | `Kérem várjon` |
+| `DisplayGoodbyeMessageAsync()` | `Köszönjük,` / `jöjjön el újra` |
+| `DisplayCustomerOKAsync()` | `Vevő hozzáadása` / `sikeres` |
+| `ClearDisplayAsync()` | Two empty rows |
+| `ClearCustomerDisplayAsync()` | eFP: dedicated clear-display command. Legacy: no-op, returns `Ok` |
 
-### Display Types and Capabilities
+`DisplayOpenStateAsync`, `DisplayCloseStateAsync`, `DisplayRegisterLockedAsync`, `DisplayWaitAsync` and `DisplayCustomerOKAsync` also store an idle ("advertisement") text in the printer before showing their message. For `DisplayCustomerOKAsync` that idle text is `Köszöntjük` / `Kedves Vásárló`. If storing the idle text fails, the message is not shown and the call fails. `DisplayGoodbyeMessageAsync` and `ClearDisplayAsync` do not change the idle text.
 
-| Display Type | Features | Communication | Use Cases |
-|--------------|----------|---------------|-----------|
-| **VFD (Vacuum Fluorescent)** | 2-line text display | Serial/USB | Item prices, totals |
-| **LCD Customer Display** | Multi-line text, graphics | Serial/Network | Detailed transactions |
-| **Touch Screen Display** | Interactive interface | Network/USB | Customer interaction |
-| **Pole Display** | Dual-line messaging | Serial connection | Traditional POS |
+## Models
 
-## Core Display Service
+All in `CronisNext.FiscalPrinter.Models`. `Time` is the display duration passed to the printer. The interface documentation describes it as milliseconds. The fixed messages use `1000000`.
 
-### Customer Display Manager
+| Model | Properties |
+|---|---|
+| `DisplayItem` | `int Time = 300`, `required string ShortName`, `decimal Value`, `decimal Quantity`, `required string SalesUnitCode`, `int Precision` (quantity decimals), `required string CurrencySign` |
+| `DisplayTotal` | `int Time = 300`, `decimal Value`, `int DecimalPlaces`, `required string CurrencySign` |
+| `DisplayPaymentBack` | `int Time = 300`, `decimal Value`, `int DecimalPlaces`, `required string CurrencySign` |
+| `DisplayPayment` | `int Time = 300`, `required string PaymentInstrumentName`, `decimal PayValue`, `int PayDecimalPlaces`, `required string PayCurrencySign`, `decimal Remainder`, `int DecimalPlaces`, `required string CurrencySign` |
+| `DisplayDiscount` | `decimal? Percentage`, `decimal Amount`, `string? CurrencySign`, `int DecimalPlaces = 0` (no `Time`. Both implementations use `300`) |
+| `DisplayText` | `int Time = 1000000`, `string Line1 = ""`, `string Line2 = ""` |
 
-```csharp
-public class CustomerDisplayManager : ICustomerDisplayManager
-{
-    private readonly IFiscalPrinterService _fiscalPrinter;
-    private readonly IDisplayConfiguration _configuration;
-    private readonly ILogger<CustomerDisplayManager> _logger;
-    private readonly SemaphoreSlim _displayLock = new(1, 1);
-    private readonly Queue<DisplayMessage> _messageQueue = new();
+Amounts are formatted with the pattern `# ### ##0` (digit groups separated by spaces) plus the requested number of decimals, then the currency sign is appended. Negative values get a leading `-`.
 
-    public CustomerDisplayManager(
-        IFiscalPrinterService fiscalPrinter,
-        IDisplayConfiguration configuration,
-        ILogger<CustomerDisplayManager> logger)
-    {
-        _fiscalPrinter = fiscalPrinter;
-        _configuration = configuration;
-        _logger = logger;
-    }
-
-    public async Task<Result> ShowWelcomeMessageAsync(
-        string? customMessage = null,
-        CancellationToken cancellationToken = default)
-    {
-        try
-        {
-            var welcomeMessage = customMessage ?? _configuration.DefaultWelcomeMessage;
-            
-            var displayMessage = new DisplayMessage
-            {
-                Type = DisplayMessageType.Welcome,
-                PrimaryText = welcomeMessage,
-                SecondaryText = DateTime.Now.ToString("HH:mm:ss"),
-                Duration = _configuration.WelcomeMessageDuration,
-                Priority = DisplayPriority.Low
-            };
-
-            return await QueueDisplayMessageAsync(displayMessage, cancellationToken);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Failed to show welcome message");
-            return Result.Fail($"Welcome message failed: {ex.Message}");
-        }
-    }
-
-    public async Task<Result> ShowTransactionItemAsync(
-        TransactionItem item,
-        CancellationToken cancellationToken = default)
-    {
-        try
-        {
-            var displayMessage = new DisplayMessage
-            {
-                Type = DisplayMessageType.TransactionItem,
-                PrimaryText = FormatItemDisplay(item),
-                SecondaryText = FormatPriceDisplay(item.ExtendedPrice),
-                Duration = _configuration.ItemDisplayDuration,
-                Priority = DisplayPriority.High
-            };
-
-            return await QueueDisplayMessageAsync(displayMessage, cancellationToken);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Failed to show transaction item");
-            return Result.Fail($"Item display failed: {ex.Message}");
-        }
-    }
-
-    public async Task<Result> ShowTransactionTotalAsync(
-        decimal totalAmount,
-        int itemCount,
-        CancellationToken cancellationToken = default)
-    {
-        try
-        {
-            var displayMessage = new DisplayMessage
-            {
-                Type = DisplayMessageType.TransactionTotal,
-                PrimaryText = $"Total: {FormatCurrency(totalAmount)}",
-                SecondaryText = $"{itemCount} item{(itemCount != 1 ? "s" : "")}",
-                Duration = _configuration.TotalDisplayDuration,
-                Priority = DisplayPriority.High
-            };
-
-            return await QueueDisplayMessageAsync(displayMessage, cancellationToken);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Failed to show transaction total");
-            return Result.Fail($"Total display failed: {ex.Message}");
-        }
-    }
-
-    public async Task<Result> ShowPaymentProcessingAsync(
-        PaymentMethod paymentMethod,
-        decimal amount,
-        CancellationToken cancellationToken = default)
-    {
-        try
-        {
-            var displayMessage = new DisplayMessage
-            {
-                Type = DisplayMessageType.PaymentProcessing,
-                PrimaryText = $"Processing {paymentMethod}",
-                SecondaryText = FormatCurrency(amount),
-                Duration = _configuration.PaymentProcessingDuration,
-                Priority = DisplayPriority.Critical,
-                IsBlinking = true
-            };
-
-            return await QueueDisplayMessageAsync(displayMessage, cancellationToken);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Failed to show payment processing");
-            return Result.Fail($"Payment display failed: {ex.Message}");
-        }
-    }
-
-    public async Task<Result> ShowChangeAmountAsync(
-        decimal changeAmount,
-        CancellationToken cancellationToken = default)
-    {
-        try
-        {
-            var displayMessage = new DisplayMessage
-            {
-                Type = DisplayMessageType.Change,
-                PrimaryText = "Your Change:",
-                SecondaryText = FormatCurrency(changeAmount),
-                Duration = _configuration.ChangeDisplayDuration,
-                Priority = DisplayPriority.High
-            };
-
-            return await QueueDisplayMessageAsync(displayMessage, cancellationToken);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Failed to show change amount");
-            return Result.Fail($"Change display failed: {ex.Message}");
-        }
-    }
-
-    public async Task<Result> ShowErrorMessageAsync(
-        string errorMessage,
-        CancellationToken cancellationToken = default)
-    {
-        try
-        {
-            var displayMessage = new DisplayMessage
-            {
-                Type = DisplayMessageType.Error,
-                PrimaryText = "Error:",
-                SecondaryText = TruncateText(errorMessage, _configuration.MaxSecondaryLineLength),
-                Duration = _configuration.ErrorMessageDuration,
-                Priority = DisplayPriority.Critical,
-                IsBlinking = true
-            };
-
-            return await QueueDisplayMessageAsync(displayMessage, cancellationToken);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Failed to show error message");
-            return Result.Fail($"Error display failed: {ex.Message}");
-        }
-    }
-
-    public async Task<Result> ClearDisplayAsync(CancellationToken cancellationToken = default)
-    {
-        await _displayLock.WaitAsync(cancellationToken);
-        try
-        {
-            // Clear message queue
-            _messageQueue.Clear();
-
-            // Send clear command to display
-            var result = await SendDisplayCommandAsync("", "", cancellationToken);
-            
-            if (result.IsSuccess)
-            {
-                _logger.LogDebug("Display cleared successfully");
-            }
-
-            return result;
-        }
-        finally
-        {
-            _displayLock.Release();
-        }
-    }
-
-    private async Task<Result> QueueDisplayMessageAsync(
-        DisplayMessage message, 
-        CancellationToken cancellationToken)
-    {
-        lock (_messageQueue)
-        {
-            // Remove lower priority messages if queue is full
-            if (_messageQueue.Count >= _configuration.MaxQueueSize)
-            {
-                var messagesToRemove = _messageQueue
-                    .Where(m => m.Priority < message.Priority)
-                    .ToList();
-
-                if (messagesToRemove.Any())
-                {
-                    var newQueue = _messageQueue.Except(messagesToRemove);
-                    _messageQueue.Clear();
-                    foreach (var msg in newQueue)
-                    {
-                        _messageQueue.Enqueue(msg);
-                    }
-                }
-                else if (_messageQueue.Count >= _configuration.MaxQueueSize)
-                {
-                    _messageQueue.Dequeue(); // Remove oldest message
-                }
-            }
-
-            _messageQueue.Enqueue(message);
-        }
-
-        return await ProcessNextDisplayMessageAsync(cancellationToken);
-    }
-
-    private async Task<Result> ProcessNextDisplayMessageAsync(CancellationToken cancellationToken)
-    {
-        if (!_messageQueue.Any()) return Result.Ok();
-
-        var message = _messageQueue.Dequeue();
-        return await DisplayMessageAsync(message, cancellationToken);
-    }
-
-    private async Task<Result> DisplayMessageAsync(DisplayMessage message, CancellationToken cancellationToken)
-    {
-        await _displayLock.WaitAsync(cancellationToken);
-        try
-        {
-            _logger.LogDebug("Displaying message: {Type} - {Primary} | {Secondary}", 
-                message.Type, message.PrimaryText, message.SecondaryText);
-
-            var result = await SendDisplayCommandAsync(
-                message.PrimaryText, 
-                message.SecondaryText, 
-                cancellationToken);
-
-            if (result.IsSuccess && message.Duration > TimeSpan.Zero)
-            {
-                // Schedule automatic clear after duration
-                _ = Task.Run(async () =>
-                {
-                    await Task.Delay(message.Duration, cancellationToken);
-                    await ProcessNextDisplayMessageAsync(cancellationToken);
-                }, cancellationToken);
-            }
-
-            return result;
-        }
-        finally
-        {
-            _displayLock.Release();
-        }
-    }
-
-    private async Task<Result> SendDisplayCommandAsync(
-        string primaryText, 
-        string secondaryText, 
-        CancellationToken cancellationToken)
-    {
-        try
-        {
-            // Format text for display constraints
-            var formattedPrimary = FormatDisplayText(primaryText, _configuration.MaxPrimaryLineLength);
-            var formattedSecondary = FormatDisplayText(secondaryText, _configuration.MaxSecondaryLineLength);
-
-            // Send display command (implementation depends on display type)
-            var displayCommand = CreateDisplayCommand(formattedPrimary, formattedSecondary);
-            var result = await ExecuteDisplayCommandAsync(displayCommand, cancellationToken);
-
-            return result;
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Failed to send display command");
-            return Result.Fail($"Display command failed: {ex.Message}");
-        }
-    }
-
-    private string FormatItemDisplay(TransactionItem item)
-    {
-        var itemName = TruncateText(item.ProductName, _configuration.MaxPrimaryLineLength - 8);
-        return $"{item.Quantity:F0}x {itemName}";
-    }
-
-    private string FormatPriceDisplay(decimal amount)
-    {
-        return FormatCurrency(amount);
-    }
-
-    private string FormatCurrency(decimal amount)
-    {
-        return amount.ToString(_configuration.CurrencyFormat);
-    }
-
-    private string FormatDisplayText(string text, int maxLength)
-    {
-        if (string.IsNullOrEmpty(text)) return new string(' ', maxLength);
-        
-        text = text.PadRight(maxLength);
-        return text.Length > maxLength ? text.Substring(0, maxLength) : text;
-    }
-
-    private string TruncateText(string text, int maxLength)
-    {
-        if (string.IsNullOrEmpty(text)) return "";
-        return text.Length > maxLength ? text.Substring(0, maxLength - 3) + "..." : text;
-    }
-}
-
-public class DisplayMessage
-{
-    public DisplayMessageType Type { get; set; }
-    public string PrimaryText { get; set; } = "";
-    public string SecondaryText { get; set; } = "";
-    public TimeSpan Duration { get; set; }
-    public DisplayPriority Priority { get; set; }
-    public bool IsBlinking { get; set; }
-    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
-}
-
-public enum DisplayMessageType
-{
-    Welcome,
-    TransactionItem,
-    TransactionTotal,
-    PaymentProcessing,
-    Change,
-    Error,
-    Custom
-}
-
-public enum DisplayPriority
-{
-    Low = 1,
-    Normal = 2,
-    High = 3,
-    Critical = 4
-}
-
-public class TransactionItem
-{
-    public string ProductName { get; set; } = "";
-    public decimal Quantity { get; set; }
-    public decimal UnitPrice { get; set; }
-    public decimal ExtendedPrice { get; set; }
-}
-
-public enum PaymentMethod
-{
-    Cash,
-    CreditCard,
-    DebitCard,
-    MobilePayment,
-    Other
-}
-```
-
-## Display Configuration
-
-### Display Settings Management
+## Example: a sale on the display
 
 ```csharp
-public class DisplayConfiguration : IDisplayConfiguration
+using CronisNext.FiscalPrinter.Models;
+
+await printer.DisplayOpenStateAsync(ct);
+
+var item = await printer.DisplayItemAsync(new DisplayItem
 {
-    public string DefaultWelcomeMessage { get; set; } = "Welcome to Our Store";
-    public int MaxPrimaryLineLength { get; set; } = 20;
-    public int MaxSecondaryLineLength { get; set; } = 20;
-    public int MaxQueueSize { get; set; } = 10;
-    public string CurrencyFormat { get; set; } = "C2";
-    
-    public TimeSpan WelcomeMessageDuration { get; set; } = TimeSpan.FromSeconds(3);
-    public TimeSpan ItemDisplayDuration { get; set; } = TimeSpan.FromSeconds(2);
-    public TimeSpan TotalDisplayDuration { get; set; } = TimeSpan.FromSeconds(5);
-    public TimeSpan PaymentProcessingDuration { get; set; } = TimeSpan.FromSeconds(10);
-    public TimeSpan ChangeDisplayDuration { get; set; } = TimeSpan.FromSeconds(10);
-    public TimeSpan ErrorMessageDuration { get; set; } = TimeSpan.FromSeconds(8);
-
-    public DisplayType DisplayType { get; set; } = DisplayType.VFD;
-    public string ConnectionString { get; set; } = "";
-    public bool EnableMultiLanguage { get; set; } = false;
-    public string DefaultLanguage { get; set; } = "en";
-
-    public static DisplayConfiguration CreateDefault()
-    {
-        return new DisplayConfiguration();
-    }
-
-    public static DisplayConfiguration CreateForVFD()
-    {
-        return new DisplayConfiguration
-        {
-            MaxPrimaryLineLength = 20,
-            MaxSecondaryLineLength = 20,
-            DisplayType = DisplayType.VFD
-        };
-    }
-
-    public static DisplayConfiguration CreateForLCD()
-    {
-        return new DisplayConfiguration
-        {
-            MaxPrimaryLineLength = 40,
-            MaxSecondaryLineLength = 40,
-            DisplayType = DisplayType.LCD
-        };
-    }
+    ShortName = "Coffee beans 500g",
+    Quantity = 2,
+    Precision = 0,
+    SalesUnitCode = "db",
+    Value = 5000m,
+    CurrencySign = "Ft",
+}, ct);
+if (item.HasError<DisplayDisconnectedError>())
+{
+    // Ask the operator to reconnect the customer display.
 }
 
-public enum DisplayType
+await printer.DisplayTotalAsync(new DisplayTotal { Value = 5000m, CurrencySign = "Ft" }, ct);
+
+await printer.DisplayPaymentAsync(new DisplayPayment
 {
-    VFD,
-    LCD,
-    TouchScreen,
-    PoleDisplay
-}
+    PaymentInstrumentName = "Készpénz",
+    PayValue = 6000m,
+    PayCurrencySign = "Ft",
+    Remainder = 0m,
+    CurrencySign = "Ft",
+}, ct);
+
+await printer.DisplayPaymentBackAsync(new DisplayPaymentBack { Value = 1000m, CurrencySign = "Ft" }, ct);
+await printer.DisplayGoodbyeMessageAsync(ct);
 ```
 
-## Transaction Integration
+`DisplayDisconnectedError` is in `CronisNext.FiscalPrinter.ErrorResults`. Display results are usually logged and otherwise ignored. A failed display update does not affect the fiscal document.
 
-### Real-Time Transaction Display
+## Free text
+
+### DisplayTextAsync(DisplayText)
 
 ```csharp
-public class TransactionDisplayService
-{
-    private readonly ICustomerDisplayManager _displayManager;
-    private readonly ILogger<TransactionDisplayService> _logger;
-    private TransactionState _currentTransaction = new();
-
-    public async Task<Result> StartTransactionAsync(CancellationToken cancellationToken = default)
-    {
-        _currentTransaction = new TransactionState();
-        return await _displayManager.ShowWelcomeMessageAsync(null, cancellationToken);
-    }
-
-    public async Task<Result> AddItemAsync(
-        TransactionItem item, 
-        CancellationToken cancellationToken = default)
-    {
-        try
-        {
-            _currentTransaction.Items.Add(item);
-            _currentTransaction.UpdateTotals();
-
-            // Show the added item
-            var itemResult = await _displayManager.ShowTransactionItemAsync(item, cancellationToken);
-            if (itemResult.IsFailed) return itemResult;
-
-            // Brief delay, then show running total
-            await Task.Delay(TimeSpan.FromSeconds(1), cancellationToken);
-            
-            return await _displayManager.ShowTransactionTotalAsync(
-                _currentTransaction.TotalAmount, 
-                _currentTransaction.Items.Count, 
-                cancellationToken);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Failed to add item to display");
-            return Result.Fail($"Add item display failed: {ex.Message}");
-        }
-    }
-
-    public async Task<Result> ProcessPaymentAsync(
-        PaymentMethod paymentMethod,
-        decimal amount,
-        CancellationToken cancellationToken = default)
-    {
-        try
-        {
-            // Show payment processing
-            var processingResult = await _displayManager.ShowPaymentProcessingAsync(
-                paymentMethod, amount, cancellationToken);
-            if (processingResult.IsFailed) return processingResult;
-
-            _currentTransaction.AddPayment(paymentMethod, amount);
-
-            // Calculate and show change if applicable
-            var changeAmount = _currentTransaction.GetChangeAmount();
-            if (changeAmount > 0)
-            {
-                await Task.Delay(TimeSpan.FromSeconds(2), cancellationToken);
-                return await _displayManager.ShowChangeAmountAsync(changeAmount, cancellationToken);
-            }
-
-            return Result.Ok();
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Failed to process payment display");
-            return Result.Fail($"Payment display failed: {ex.Message}");
-        }
-    }
-
-    public async Task<Result> CompleteTransactionAsync(CancellationToken cancellationToken = default)
-    {
-        try
-        {
-            // Show final transaction completion
-            await Task.Delay(TimeSpan.FromSeconds(3), cancellationToken);
-            
-            var completionResult = await _displayManager.ShowWelcomeMessageAsync(
-                "Thank you for shopping!", cancellationToken);
-
-            // Reset transaction state
-            _currentTransaction = new TransactionState();
-
-            return completionResult;
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Failed to complete transaction display");
-            return Result.Fail($"Transaction completion display failed: {ex.Message}");
-        }
-    }
-
-    public async Task<Result> CancelTransactionAsync(CancellationToken cancellationToken = default)
-    {
-        _currentTransaction = new TransactionState();
-        return await _displayManager.ShowWelcomeMessageAsync("Transaction Canceled", cancellationToken);
-    }
-}
-
-public class TransactionState
-{
-    public List<TransactionItem> Items { get; set; } = new();
-    public List<PaymentEntry> Payments { get; set; } = new();
-    public decimal TotalAmount { get; private set; }
-    public decimal TotalPaid { get; private set; }
-
-    public void UpdateTotals()
-    {
-        TotalAmount = Items.Sum(i => i.ExtendedPrice);
-        TotalPaid = Payments.Sum(p => p.Amount);
-    }
-
-    public void AddPayment(PaymentMethod method, decimal amount)
-    {
-        Payments.Add(new PaymentEntry { Method = method, Amount = amount });
-        UpdateTotals();
-    }
-
-    public decimal GetChangeAmount()
-    {
-        return Math.Max(0, TotalPaid - TotalAmount);
-    }
-}
-
-public class PaymentEntry
-{
-    public PaymentMethod Method { get; set; }
-    public decimal Amount { get; set; }
-}
+var r = await printer.DisplayTextAsync(new DisplayText { Line1 = "Akció!", Line2 = "2 db = 1000 Ft" }, ct);
 ```
 
-## Integration Examples
+| Legacy Aee | eFP |
+|---|---|
+| Fails with `DisplayTextError` if `Line1` is longer than 19 characters or `Line2` is longer than 20 | Sends `Line1 + "\n" + Line2` through the string overload below (no word breaking). Lines longer than 19 characters wrap into extra rows |
 
-### Blazor Component Integration
+### DisplayTextAsync(string, time, lineBreakOnSpace)
 
-```razor
-@* CustomerDisplayComponent.razor *@
-@implements IDisposable
-@inject ICustomerDisplayManager DisplayManager
-@inject ITransactionDisplayService TransactionDisplay
-
-<div class="customer-display-control">
-    <div class="card">
-        <div class="card-header">
-            <h5>Customer Display Control</h5>
-            <span class="badge @GetStatusBadgeClass()">@DisplayStatus</span>
-        </div>
-        <div class="card-body">
-            <div class="display-preview">
-                <div class="display-screen">
-                    <div class="display-line primary">@CurrentPrimaryText</div>
-                    <div class="display-line secondary">@CurrentSecondaryText</div>
-                </div>
-            </div>
-
-            <div class="display-controls mt-3">
-                <div class="row">
-                    <div class="col-md-6">
-                        <h6>Quick Messages</h6>
-                        <button class="btn btn-outline-primary btn-sm w-100 mb-2" 
-                                @onclick="ShowWelcomeAsync">
-                            Welcome Message
-                        </button>
-                        <button class="btn btn-outline-secondary btn-sm w-100 mb-2" 
-                                @onclick="ClearDisplayAsync">
-                            Clear Display
-                        </button>
-                    </div>
-                    <div class="col-md-6">
-                        <h6>Custom Message</h6>
-                        <input class="form-control form-control-sm mb-2" 
-                               @bind="CustomMessage" 
-                               placeholder="Enter custom message" />
-                        <button class="btn btn-outline-info btn-sm w-100" 
-                                @onclick="ShowCustomMessageAsync">
-                            Show Custom
-                        </button>
-                    </div>
-                </div>
-            </div>
-
-            <div class="transaction-simulation mt-3">
-                <h6>Transaction Simulation</h6>
-                <div class="btn-group w-100" role="group">
-                    <button class="btn btn-success btn-sm" @onclick="SimulateItemAddAsync">
-                        Add Item
-                    </button>
-                    <button class="btn btn-warning btn-sm" @onclick="SimulatePaymentAsync">
-                        Process Payment
-                    </button>
-                    <button class="btn btn-primary btn-sm" @onclick="SimulateCompleteAsync">
-                        Complete
-                    </button>
-                </div>
-            </div>
-        </div>
-    </div>
-</div>
-
-<style>
-.display-screen {
-    background: #000;
-    color: #0f0;
-    font-family: 'Courier New', monospace;
-    padding: 10px;
-    border-radius: 5px;
-    min-height: 60px;
-}
-
-.display-line {
-    font-size: 14px;
-    margin: 2px 0;
-}
-
-.display-line.primary {
-    font-weight: bold;
-}
-
-.display-line.secondary {
-    opacity: 0.8;
-}
-</style>
-
-@code {
-    private string DisplayStatus { get; set; } = "Ready";
-    private string CurrentPrimaryText { get; set; } = "Welcome to Our Store";
-    private string CurrentSecondaryText { get; set; } = DateTime.Now.ToString("HH:mm:ss");
-    private string CustomMessage { get; set; } = "";
-
-    protected override async Task OnInitializedAsync()
-    {
-        await ShowWelcomeAsync();
-        
-        // Start clock update timer
-        var timer = new Timer(UpdateClock, null, TimeSpan.Zero, TimeSpan.FromSeconds(1));
-    }
-
-    private void UpdateClock(object? state)
-    {
-        if (CurrentPrimaryText.Contains("Welcome"))
-        {
-            CurrentSecondaryText = DateTime.Now.ToString("HH:mm:ss");
-            InvokeAsync(StateHasChanged);
-        }
-    }
-
-    private async Task ShowWelcomeAsync()
-    {
-        try
-        {
-            var result = await DisplayManager.ShowWelcomeMessageAsync();
-            if (result.IsSuccess)
-            {
-                CurrentPrimaryText = "Welcome to Our Store";
-                CurrentSecondaryText = DateTime.Now.ToString("HH:mm:ss");
-                DisplayStatus = "Ready";
-            }
-            else
-            {
-                DisplayStatus = "Error";
-            }
-        }
-        catch (Exception ex)
-        {
-            DisplayStatus = "Error";
-            await ShowErrorMessage($"Failed to show welcome: {ex.Message}");
-        }
-        
-        StateHasChanged();
-    }
-
-    private async Task ClearDisplayAsync()
-    {
-        try
-        {
-            var result = await DisplayManager.ClearDisplayAsync(CancellationToken.None);
-            if (result.IsSuccess)
-            {
-                CurrentPrimaryText = "";
-                CurrentSecondaryText = "";
-                DisplayStatus = "Cleared";
-            }
-        }
-        catch (Exception ex)
-        {
-            await ShowErrorMessage($"Failed to clear display: {ex.Message}");
-        }
-        
-        StateHasChanged();
-    }
-
-    private async Task ShowCustomMessageAsync()
-    {
-        if (string.IsNullOrWhiteSpace(CustomMessage)) return;
-
-        try
-        {
-            var result = await DisplayManager.ShowWelcomeMessageAsync(CustomMessage);
-            if (result.IsSuccess)
-            {
-                CurrentPrimaryText = CustomMessage;
-                CurrentSecondaryText = DateTime.Now.ToString("HH:mm:ss");
-                DisplayStatus = "Custom";
-            }
-        }
-        catch (Exception ex)
-        {
-            await ShowErrorMessage($"Failed to show custom message: {ex.Message}");
-        }
-        
-        StateHasChanged();
-    }
-
-    private async Task SimulateItemAddAsync()
-    {
-        var item = new TransactionItem
-        {
-            ProductName = "Sample Product",
-            Quantity = 1,
-            UnitPrice = 9.99m,
-            ExtendedPrice = 9.99m
-        };
-
-        try
-        {
-            var result = await TransactionDisplay.AddItemAsync(item);
-            if (result.IsSuccess)
-            {
-                CurrentPrimaryText = "1x Sample Product";
-                CurrentSecondaryText = "$9.99";
-                DisplayStatus = "Item Added";
-            }
-        }
-        catch (Exception ex)
-        {
-            await ShowErrorMessage($"Failed to add item: {ex.Message}");
-        }
-        
-        StateHasChanged();
-    }
-
-    private async Task SimulatePaymentAsync()
-    {
-        try
-        {
-            var result = await TransactionDisplay.ProcessPaymentAsync(PaymentMethod.Cash, 10.00m);
-            if (result.IsSuccess)
-            {
-                CurrentPrimaryText = "Processing Cash";
-                CurrentSecondaryText = "$10.00";
-                DisplayStatus = "Processing";
-            }
-        }
-        catch (Exception ex)
-        {
-            await ShowErrorMessage($"Failed to process payment: {ex.Message}");
-        }
-        
-        StateHasChanged();
-    }
-
-    private async Task SimulateCompleteAsync()
-    {
-        try
-        {
-            var result = await TransactionDisplay.CompleteTransactionAsync();
-            if (result.IsSuccess)
-            {
-                CurrentPrimaryText = "Thank you!";
-                CurrentSecondaryText = "Your Change: $0.01";
-                DisplayStatus = "Complete";
-            }
-        }
-        catch (Exception ex)
-        {
-            await ShowErrorMessage($"Failed to complete transaction: {ex.Message}");
-        }
-        
-        StateHasChanged();
-    }
-
-    private string GetStatusBadgeClass()
-    {
-        return DisplayStatus switch
-        {
-            "Ready" => "badge-success",
-            "Processing" => "badge-warning",
-            "Error" => "badge-danger",
-            "Complete" => "badge-info",
-            _ => "badge-secondary"
-        };
-    }
-
-    public void Dispose()
-    {
-        // Cleanup if needed
-    }
-}
+```csharp
+await printer.DisplayTextAsync("Kérjük, fizessen a terminálon", time: 1000000, lineBreakOnSpace: true, cancellationToken: ct);
 ```
 
-## Best Practices
+An empty or `null` string fails with `DisplayTextError` in both implementations.
 
-### Display Management
+| | Legacy Aee | eFP |
+|---|---|---|
+| Rows | 2: row 1 = 19 characters, row 2 = up to 20 characters. Text beyond that is dropped | `\n`, `\r\n` and `\r` start a new row. Each row is wrapped at 19 characters. At most 10 rows are sent and the rest is dropped |
+| `lineBreakOnSpace: false` | Hard cut after character 19 | Hard cut every 19 characters |
+| `lineBreakOnSpace: true` | Breaks once, at the last space or hyphen within the first 20 characters. A hyphen stays on row 1 | Breaks each row at the last space or hyphen within 19 characters. A hyphen stays on the row, and leading spaces of the next row are trimmed. If there is no break point, it falls back to a hard cut |
 
-1. **Message Queuing**: Implement priority-based message queuing
-2. **Error Handling**: Graceful fallback when display is unavailable
-3. **Performance**: Minimize display updates to reduce flicker
-4. **User Experience**: Clear, concise messages with appropriate timing
-5. **Accessibility**: Consider visibility and readability requirements
+## Row widths per implementation
 
-### Integration Patterns
+| | Legacy Aee | eFP |
+|---|---|---|
+| Formatted screens (item, total, payment, …) | Row 1 up to 19, row 2 padded to 20 characters | Each row limited to 19: row 1 keeps its first 19 characters, row 2 keeps its **last** 19 |
+| Item row 2 | `{qty}{unit}` + spaces + `{value}{currency}` (no space between quantity and unit) | `{qty} {unit}` + spaces + `{value}{currency}` |
+| `DisplayPayment` row 2 | `Fizetendő:` + remainder. With a long remainder, `Fiz.:` + remainder, or just the remainder right-aligned | Same rules, fitted to 19 characters |
 
-1. **Event-Driven Updates**: Use transaction events to trigger display changes
-2. **State Management**: Maintain consistent display state across operations
-3. **Configuration**: Make display behavior configurable for different environments
-4. **Testing**: Test display functionality across different hardware configurations
-5. **Monitoring**: Monitor display health and connectivity
+## Errors
 
-### Hardware Considerations
+| Error | When |
+|---|---|
+| `DisplayTextError` | Empty text passed to `DisplayTextAsync(string, …)` (both). Legacy: `DisplayText.Line1` > 19 or `Line2` > 20 characters |
+| `DisplayDisconnectedError` | Display disconnected and printer not in self-service mode. Legacy: only `DisplayItemAsync` reports it (after sending). eFP: every display call, including `ClearCustomerDisplayAsync` (see [Status Monitoring](Status-Monitoring#display-disconnected-blocking)) |
+| `ClientError` | Communication or printer error. On the legacy implementation the lower-level errors are wrapped inside it |
 
-1. **Connection Management**: Handle display connection issues gracefully
-2. **Character Limitations**: Respect display character and line limitations
-3. **Refresh Rates**: Optimize refresh rates for smooth operation
-4. **Power Management**: Consider display power states and sleep modes
-5. **Maintenance**: Provide tools for display testing and calibration
+## Implementation notes
 
-## Related Topics
+| | Legacy Aee | eFP |
+|---|---|---|
+| `ClearCustomerDisplayAsync` | no-op, `Ok` | clear-display command |
+| Max row width | 19 / 20 | 19 |
+| Free-text rows | 2 | up to 10 |
+| `DisplayDisconnectedError` | `DisplayItemAsync` only | all display commands |
 
-- **[Status Monitoring](Status-Monitoring)** - Real-time system monitoring
-- **[Integration Patterns]()** - Application integration approaches
-- **[Error Handling](Error-Handling)** - Comprehensive error management
-- **[Best Practices](Best-Practices)** - Production deployment guidelines
+## Related pages
+
+- [Sales Receipts](Sales-Receipts)
+- [Payment Processing](Payment-Processing)
+- [Status Monitoring](Status-Monitoring)
+- [Error Handling](Error-Handling)

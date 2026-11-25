@@ -1,334 +1,217 @@
 ﻿# Fundamental Concepts
 
-Understanding the core concepts of fiscal printer operations is essential for effective integration and compliance with regulatory requirements.
+This page explains the ideas every integration relies on: the fiscal day, document types and numbers, the open → print flow and how to retry it safely, paper vs. electronic output, VAT codes, and the `Result` pattern used by every call.
 
-## Fiscal Day Lifecycle
+Behaviour that differs between the two implementations (`Szintezis.FisCat.Aee`, the legacy AEE implementation, and `Szintezis.FisCat.Aee.eFP`) is called out explicitly. See [Printer Implementations](Printer-Implementations) for the full comparison.
 
-The fiscal printer operates within a **daily cycle** that controls when transactions can be processed:
+## The fiscal day
+
+Sales can only be registered while a **fiscal day** is open. A day is opened with an opening cash amount and closed with a **Z report** (daily closing report).
 
 ```mermaid
-graph TD
-    A[Day Closed] --> B[Open Day]
-    B --> C[Process Transactions]
-    C --> C
-    C --> D[Print Z-Report]
-    D --> A
-    
-    E[Pay-In Operations] --> B
-    F[X-Reports] -.-> C
+graph LR
+    A[Day closed] -->|PayInReceiptAsync| B[Day open]
+    B -->|sales, returns, cash operations, X reports| B
+    B -->|PrintCloseDayAsync = Z report| A
 ```
 
-### Day States
+| Step | Method | Notes |
+|---|---|---|
+| Open the day | `PayInReceiptAsync(tenders, note)` | If the day is **closed**, both implementations open it with the given tenders instead of printing a pay-in. Non-card tenders are summed per `PaidMode` and used as the opening amount (a zero `LocalCash` amount if there are none); `CreditCard` tenders are paid in separately after the day is open. |
+| Interim report | `PrintCashierReportAsync()` | X report; does not close the day. |
+| Close the day | `PrintCloseDayAsync()` | Z report. |
+| Close and reopen | `ReOpenDayAsync(tenders)` | See below. |
 
-| State | Description | Allowed Operations |
-|-------|-------------|-------------------|
-| **Day Closed** | No fiscal day active | Pay-in to open day |
-| **Day Open** | Active fiscal day | All transactions, reports |
-| **Day Over 24h** | Mandatory closure required | Limited operations |
-
-### Key Operations
-
-**Day Opening:**
-- `PayInReceiptAsync()` automatically opens the fiscal day with initial cash amounts
-- Must be performed before any sales transactions
-- Establishes the starting cash drawer balance
+The current day state is available as `IPrinterContext.Status?.DayOpened` after a status read (`RefreshStatusAsync`, or any operation that reads status).
 
 ```csharp
-// Open day with initial cash
-var openResult = await _fiscalPrinter.PayInReceiptAsync(
-    tenders: [new Tender { PaidMode = PaidMode.LocalCash, Amount = 50000.00m }],
-    note: "Opening amount",
-    cancellationToken);
-```
-
-**Transaction Processing:**
-- All receipts, invoices, and operations during the day
-- Sales can continue until day closure
-- Real-time tracking of all monetary movements
-
-**Interim Reports (X-Reports):**
-- `PrintCashierReportAsync()` prints interim reports
-- Do not close the fiscal day
-- Used for shift changes and management oversight
-
-**Day Closing:**
-- `PrintCloseDayAsync()` prints Z-report and closes the fiscal day
-- **Mandatory after 24 hours** of sales activity
-- Archives all daily data and resets counters
-
-```csharp
-// Close day with Z-report
-var closeResult = await _fiscalPrinter.PrintCloseDayAsync(cancellationToken);
-```
-
-## Document Types
-
-The fiscal printer supports **12 distinct document types** defined by `ReceiptType`:
-
-| Type | Code | Purpose | Customer Info | Reference Required |
-|------|------|---------|---------------|-------------------|
-| **Normal** | 0 | Standard retail receipts | Optional | No |
-| **Invoice** | 1 | Business-to-business sales | Required | No |
-| **Return** | 3 | Merchandise returns | Optional | Original receipt |
-| **Storno** | 4 | Document cancellations | Optional | Original document |
-| **EmptiesTicket** | 11 | Container deposit returns | No | No |
-| **Cash** | 9 | Drawer operations | No | No |
-| **NonFiscal** | 10 | Promotional printing | No | No |
-
-### Document Categories
-
-**Sales Documents:**
-- **Normal receipts**: Standard retail transactions
-- **Invoices**: B2B sales with full customer data
-- **Empties tickets**: Container deposit returns
-
-**Correction Documents:**
-- **Returns**: Customer merchandise returns
-- **Storno**: Document cancellations for compliance
-
-**Administrative Documents:**
-- **Cash operations**: Pay-in/pay-out for drawer management
-- **Non-fiscal**: Promotional materials and information
-
-### Document Selection
-
-Document types are automatically determined by the method used:
-
-```csharp
-// Document type determined by method
-await _fiscalPrinter.PrintReceiptAsync(receipt);        // ReceiptType.Normal
-await _fiscalPrinter.PrintInvoiceAsync(invoice);        // ReceiptType.Invoice  
-await _fiscalPrinter.PrintReturnAsync(returnReceipt);   // ReceiptType.Return
-await _fiscalPrinter.PrintStornoAsync(stornoReceipt);   // ReceiptType.Storno
-await _fiscalPrinter.PrintEmptiesTicketAsync(empties);  // ReceiptType.EmptiesTicket
-```
-
-## Payment Methods
-
-The system supports **24 payment methods** via the `PaidMode` enum, organized into four categories:
-
-### Core Payment Types (3)
-```csharp
-PaidMode.LocalCash          // "P"  - Local currency cash
-PaidMode.CreditCard         // "N"  - Credit/debit cards
-PaidMode.ForeignCash        // "F0" - Foreign currency (Euro)
-```
-
-### Foreign Currencies (5 custom)
-```csharp
-PaidMode.CustomForeignCurrency01  // "F1" - Custom currency 1
-PaidMode.CustomForeignCurrency02  // "F2" - Custom currency 2
-PaidMode.CustomForeignCurrency03  // "F3" - Custom currency 3
-PaidMode.CustomForeignCurrency04  // "F4" - Custom currency 4
-PaidMode.CustomForeignCurrency05  // "F5" - Custom currency 5
-```
-
-### Other Payment Methods (8 predefined)
-```csharp
-PaidMode.OtherPayment01     // "O1" - Vouchers, gift cards
-PaidMode.OtherPayment02     // "O2" - Loyalty points
-PaidMode.OtherPayment03     // "O3" - Store credit
-PaidMode.OtherPayment04     // "O4" - Corporate account
-PaidMode.OtherPayment05     // "O5" - Other method 5
-PaidMode.OtherPayment06     // "O6" - Other method 6
-PaidMode.OtherPayment07     // "O7" - Other method 7
-PaidMode.OtherPayment08     // "O8" - Other method 8
-```
-
-### Custom Payment Methods (8 configurable)
-```csharp
-PaidMode.CustomPayment01    // "U1" - First custom payment (AFR)
-PaidMode.CustomPayment02    // "U2" - Second custom payment
-PaidMode.CustomPayment03    // "U3" - Third custom payment
-PaidMode.CustomPayment04    // "U4" - Fourth custom payment
-PaidMode.CustomPayment05    // "U5" - Fifth custom payment
-PaidMode.CustomPayment06    // "U6" - Sixth custom payment
-PaidMode.CustomPayment07    // "U7" - Seventh custom payment
-PaidMode.CustomPayment08    // "U8" - Eighth custom payment
-```
-
-### Payment Configuration
-
-Configure custom payment names for business-specific requirements:
-
-```csharp
-// Configure custom payment names
-await _fiscalPrinter.WriteCustomPaymentNameAsync(
-    customPaymentNames: ["AFR", "Bank Transfer", "Mobile Pay", "Corporate Card"],
+// Open the day with 20 000 HUF opening cash (only opens if the day is closed).
+Result<string> open = await printer.PayInReceiptAsync(
+    [new Tender { PaidMode = PaidMode.LocalCash, Amount = 20000m }],
+    note: null,
     cancellationToken);
 
-// Use in transactions
-var payment = new Receipt.Payment
+// ... sales ...
+
+Result close = await printer.PrintCloseDayAsync(cancellationToken);
+```
+
+### `ReOpenDayAsync`
+
+| | Legacy AEE | eFP |
+|---|---|---|
+| Behaviour | Requires an open day (`DayClosedError` otherwise), prints the Z report, then opens a new day with `tenders` | Sends only the "open fiscal day" command with `tenders`; no Z report is printed by the library |
+
+A sequence that behaves the same on both implementations is `PrintCloseDayAsync()` followed by `PayInReceiptAsync(tenders, null)`.
+
+### Sales over 24 hours
+
+A fiscal day may not stay open indefinitely. When the printer reports it, `PrinterStatus.SalesOver24Hours` is `true` and `IPrinterContext.State` becomes `Warning`. The day must be closed with a Z report (and reopened) before selling again.
+
+- Legacy AEE: receipt, invoice, empties ticket, return, storno and change-payment operations check this before printing and fail with `SalesOver24HoursError` (for example, `PrintReceiptOpenAsync` checks the status flag, and `PrintReceiptAsync` checks whether the printer clock is more than 25.5 hours past the last day opening).
+- eFP: the library does not check this itself; the printer rejects the command and the failure is returned as a `CommandError` (see [Error Handling](Error-Handling)).
+
+### Configuration requires a closed day
+
+Receipt/invoice limits, the Euro rate, custom currencies and custom payment names must be written while the day is **closed**. The legacy AEE implementation checks this and returns `DayOpenedError`; on eFP the printer decides. See [System Configuration](System-Configuration).
+
+## Document types
+
+`PrintResponse.DocumentType` (enum `DocumentType`, formerly `ReceiptType`) tells you what was printed.
+
+| Value | Int | Produced by |
+|---|---|---|
+| `Normal` | 0 | `PrintReceiptOpenAsync`, `PrintReceiptAsync` |
+| `Invoice` | 1 | `PrintInvoiceOpenAsync`, `PrintInvoiceAsync` (simplified invoice) |
+| `Recycle` | 2 | not returned by either implementation |
+| `Return` | 3 | `PrintReturnOpenAsync`, `PrintReturnAsync` |
+| `Storno` | 4 | `PrintStornoAsync` |
+| `Pharmacy` | 5 | not returned |
+| `Restaurant` | 6 | not returned |
+| `FreeStorno` | 7 | not returned |
+| `FreeReturn` | 8 | not returned |
+| `Cash` | 9 | `PrintChangePaymentReceiptCommandAsync` |
+| `NonFiscal` | 10 | `PrintNonFiscalAsync`, `AddNonFiscalAsync` |
+| `EmptiesTicket` | 11 | `PrintEmptiesTicketOpenAsync`, `PrintEmptiesTicketAsync` |
+
+Pay-in / pay-out methods (`PayInReceiptAsync`, `PayOutReceiptAsync`, `OtherPayInReceiptAsync`, `OtherPayOutReceiptAsync`, `ReOpenDayAsync`) return `Result<string>` (the printer's response data), not a `PrintResponse`.
+
+## Document identification
+
+`PrintResponse` carries the identifiers of a fiscal document:
+
+| Property | Meaning |
+|---|---|
+| `ApNumber` | The printer's AP number (apparatus / device registration number). Also returned by `ReadDiagnAsync` as key `"ApNum"`. |
+| `DocumentNumber` | `"CCCC/RRRRR"`: closure (Z) number `CCCC` and document number `RRRRR` within that closure, e.g. `"0042/00017"`. |
+| `InvoiceNo` | Invoice number, set for invoices (`DocumentType.Invoice`). |
+
+`ReadDocument` (used by `ReadDocumentAsync`, `IsDocumentCanceledAsync`, `IsDocumentSuccessfullyPrintedAsync`) takes the two parts as integers:
+
+```csharp
+static ReadDocument ToReadDocument(string documentNumber, DocumentReadMode mode,
+    OriginalDocumentType? type = null)
 {
-    Amount = 5000.00m,
-    PaidMode = PaidMode.CustomPayment02  // "Bank Transfer"
-};
+    var parts = documentNumber.Split('/');
+    return new ReadDocument
+    {
+        DocumentMode = mode,                 // Sale, MoneyMovement, Return, Storno
+        OriginalDocumentType = type,         // FiscalReceipt or SimplifiedInvoice
+        ClosureNumber = int.Parse(parts[0]),
+        DocumentNumber = int.Parse(parts[1]),
+    };
+}
+
+Result<bool> printed = await printer.IsDocumentSuccessfullyPrintedAsync(
+    ToReadDocument("0042/00017", DocumentReadMode.Sale), cancellationToken);
 ```
 
-**Important Rules:**
-- First custom payment must be "AFR" for regulatory compliance
-- Payment names limited to 13 characters maximum
-- Up to 8 custom payment methods can be configured
+References to earlier documents (returns, storno) use the same values: `OriginalDocument.APNumber`, `OriginalDocument.ReceiptNo` (`"CCCC/RRRRR"`), `ReceiptDate` and `OriginalDocumentType`. See [Returns and Storno](Returns-and-Storno).
 
-## VAT Categories
+## Open → print flow and retries
 
-**Five VAT codes** determine tax rates for all items:
+Receipts, invoices and empties tickets are printed in two calls:
 
-| Code | Typical Rate | Usage | Example Items |
-|------|-------------|-------|---------------|
-| **A** | 27% | Standard rate goods | Electronics, clothing, general merchandise |
-| **B** | 18% | Reduced rate items | Books, newspapers, certain services |
-| **C** | 5% | Essential goods | Basic food items, medicine, necessities |
-| **D** | 0% | Tax-exempt items | Medical services, education |
-| **E** | Special | Custom/variable rates | Special categories, promotions |
+1. `PrintReceiptOpenAsync(receiptNo: null)` opens the document and returns its `DocumentNumber`.
+2. **Persist** that number together with your sale.
+3. `PrintReceiptAsync(receipt, receiptNo: open.Value.DocumentNumber)` sends items, discounts, payments and closes the document.
 
-### VAT Code Selection
-
-Choose the appropriate VAT code based on the product category:
+If anything fails before close, the implementation cancels the open fiscal receipt on the printer and returns the errors.
 
 ```csharp
-var item = new Receipt.Item
+var open = await printer.PrintReceiptOpenAsync(receiptNo: savedDocumentNumber, cancellationToken: ct);
+if (open.HasError<AlreadyPrintedError>())
 {
-    ShortName = "Example Product",
-    VatCode = "A",      // Standard 27% rate
-    GrossPrice = 350.00m,
-    GrossValue = 350.00m,
-    // ... other properties
-};
+    // The document with savedDocumentNumber was completed earlier: treat the sale as done.
+    return;
+}
+if (open.IsFailed) { /* show errors, let the operator retry */ return; }
+
+savedDocumentNumber = open.Value.DocumentNumber;   // persist before printing
+var printed = await printer.PrintReceiptAsync(receipt, savedDocumentNumber, cancellationToken: ct);
 ```
 
-### VAT Calculation
+When **retrying** a sale, pass the previously saved number to the open call. What happens then:
 
-- **Gross prices** include VAT (tax-inclusive pricing)
-- VAT amount calculated automatically by the printer
-- Different items can have different VAT codes in same receipt
-- VAT totals reported in daily closure reports
+| | Legacy AEE | eFP |
+|---|---|---|
+| Open fiscal receipt found on the printer | Cancelled (if cancelling fails: `AutomaticCancellationFailedError`); an open non-fiscal document is cancelled too | If the receipt was interrupted it is closed, otherwise cancelled |
+| `receiptNo` passed | The document is looked up; if it completed: `AlreadyPrintedError` | After the open receipt (if any) has been handled, the document is looked up; if it completed: `AlreadyPrintedError`. The number must be in `CCCC/RRRRR` form, otherwise no lookup is made |
+| Close fails in `PrintReceiptAsync` / `PrintInvoiceAsync` | If `receiptNo` was passed and the document reads as completed, the call returns `Ok`; otherwise the receipt is cancelled and the error returned | Error returned; retry replays the whole document (cancelling an open eFP receipt causes no fiscal discrepancy) |
 
-## Currency Handling
+Returns follow a different, stricter resume model on eFP (a return can only be continued by the same service instance). See [Returns and Storno](Returns-and-Storno).
 
-The system supports **multi-currency transactions** with automatic conversion:
+### `documentCanceled`
 
-### Local Currency
-- All amounts in local currency (typically forint/cent)
-- Direct cash drawer impact
-- No conversion required
-- Base currency for all calculations
+`PrintReceiptOpenAsync`, `PrintReceiptAsync`, `PrintInvoiceOpenAsync` and `PrintInvoiceAsync` accept `documentCanceled` for sales that were voided in the POS but still have to be handled:
 
-### Foreign Currencies
+- Legacy AEE: the document is opened and filled as usual, then cancelled on the printer instead of being closed (a cancelled fiscal document exists).
+- eFP: both calls return `Ok` immediately without contacting the printer; no document is produced.
 
-**Euro (Built-in):**
-- Built-in support with configurable exchange rate
-- Real-time conversion during transactions
-- Automatic local currency equivalent calculation
+`IPrinterContext.OpenDrawerForCanceledDocuments` (AEE `true`, eFP `false`) tells you whether to open the drawer for such documents.
 
-**Custom Currencies:**
-- Up to 5 additional foreign currencies
-- Configurable exchange rates
-- Automatic conversion to local currency for reporting
+## Output type: paper or electronic
 
-### Currency Configuration
+`IPrinterContext.OutputType` (`DocumentOutputType.Paper` or `Electronic`, default `Electronic`) selects how sales receipts and invoices are issued. Change it with `SetOutputType(...)` or `SwapOutputType()`; a change publishes `DocumentOutputTypeChangedEvent`.
+
+| | Legacy AEE | eFP |
+|---|---|---|
+| `SupportsElectronicReceipts` | `false`: always paper, `OutputType` is ignored | `true` |
+| Sales receipts, invoices | paper | `OutputType` at the time the document is opened |
+| Returns, storno, empties tickets | paper | always paper |
+| Pay-in / pay-out / change payment | paper | `EfpPrinterOptions.PaymentMovementReceiptOutputType` (see [Hardware Settings](Hardware-Settings)) |
 
 ```csharp
-// Configure Euro exchange rate
-await _fiscalPrinter.SetEuroRateAsync(euroRate: 400.50m, cancellationToken);
-
-// Configure custom currencies
-await _fiscalPrinter.SetCustomForeignCurrencyAsync(
-    currencies: [
-        new Currency { Name = "USD", ExchangeRate = 380.00m },
-        new Currency { Name = "GBP", ExchangeRate = 480.00m },
-        new Currency { Name = "CHF", ExchangeRate = 425.00m }
-    ],
-    cancellationToken);
+if (context.SupportsElectronicReceipts)
+    context.SetOutputType(customerWantsPaper ? DocumentOutputType.Paper : DocumentOutputType.Electronic);
 ```
 
-### Multi-Currency Transactions
+On eFP, a paper sales receipt or invoice that closed while the printer reported a paper or cover problem returns `PrintResponse.ManualReprintRequired = true`. See [Electronic Receipts and Reprint](Electronic-Receipts-and-Reprint).
+
+## VAT codes
+
+Items carry a VAT **letter** (`Receipt.Item.VatCode`, `Invoice.Item.VatCode`, `ReturnReceipt.Item.VatCode`, `EmptiesTicket.Item.VatCode`; `TaxDiscount.TaxLetter`). The rate behind each letter is configured **in the fiscal printer**, not by this library; the library never sends or calculates rates. Item prices are gross (VAT-inclusive) amounts.
+
+- Legacy AEE: accepts only `"A"`–`"E"`. Receipts with another letter on an item or tax discount, and invoices with another letter on a tax discount, fail with `InvalidVatCodeError` before anything is sent.
+- eFP: letters are passed through; the printer validates them.
+
+Use the letters and rates your printer is configured with. (For orientation only: Hungarian VAT rates are 27 %, 18 % and 5 %, plus exempt categories. Which letter maps to which rate depends on the printer's setup.)
+
+## Amounts and currency
+
+All amounts are `decimal`. Unless a foreign-currency `PaidMode` is used, they are in the local currency (HUF). See [Payment Methods](Payment-Methods) and [Currency Handling](Currency-Handling).
+
+## The Result pattern
+
+Every operation returns a [FluentResults](https://github.com/altmann/FluentResults) `Result` or `Result<T>` (FluentResults 4.0); exceptions are not used for printer errors. Library errors derive from `ErrorBase` (namespace `CronisNext.FiscalPrinter.ErrorResults`), which exposes an `ErrorCode` string (the class name) and stores it in the `"ErrorCode"` metadata.
+
+Errors from the printer are often wrapped: a `ClientError` whose `Reasons` contain a `CommandError` with the printer's `ResponseCode` and `ResponseMessage`. `HasError<T>()` searches nested reasons, so you don't have to unwrap them yourself.
 
 ```csharp
-// Customer pays with multiple currencies
-var payments = new[]
+Result<PrintResponse> result = await printer.PrintReceiptAsync(receipt, documentNumber, cancellationToken: ct);
+
+if (result.IsSuccess)
 {
-    new Receipt.Payment 
-    { 
-        Amount = 25.00m,                    // 25 EUR
-        PaidMode = PaidMode.ForeignCash     // Auto-converted to local
-    },
-    new Receipt.Payment 
-    { 
-        Amount = 50.00m,                    // 50 USD
-        PaidMode = PaidMode.CustomForeignCurrency01  // Auto-converted
-    },
-    new Receipt.Payment 
-    { 
-        Amount = 5000.00m,                  // Local currency remainder
-        PaidMode = PaidMode.LocalCash 
-    }
-};
+    PrintResponse response = result.Value;
+    Console.WriteLine($"{response.ApNumber} {response.DocumentNumber}");
+}
+else if (result.HasError<DayClosedError>())
+{
+    // open the day first
+}
+else if (result.HasError<CommandError>(out var commandErrors))
+{
+    foreach (var e in commandErrors)
+        Console.WriteLine($"Printer error {e.ResponseCode}: {e.ResponseMessage}");
+}
 ```
 
-## Transaction Integrity
+Which error a given failure produces is implementation-specific. See [Error Handling](Error-Handling).
 
-### Amount Validation
+## Related pages
 
-All transactions must balance correctly:
-
-```csharp
-// Receipt total must equal sum of items minus discounts
-var itemsTotal = receipt.Items.Sum(i => i.GrossValue);
-var discountsTotal = receipt.Items.SelectMany(i => i.Discounts ?? []).Sum(d => d.Amount);
-var calculatedTotal = itemsTotal - discountsTotal;
-
-// Payment total must equal receipt total
-var paymentTotal = receipt.Payments.Sum(p => p.Amount);
-
-// Must balance (allowing for small rounding differences)
-var isValid = Math.Abs(calculatedTotal - paymentTotal) < 0.01m;
-```
-
-### Sequential Numbering
-
-- Receipt numbers generated automatically by printer
-- Sequential numbering enforced for audit compliance
-- Format: "CCCC/RRRRR" (closure/receipt)
-- Cannot be manually set or skipped
-
-### Audit Trail
-
-- All transactions permanently stored in printer memory
-- Accessible via document retrieval methods
-- Required for tax compliance and business audits
-- Tamper-proof storage in fiscal hardware
-
-## Regulatory Compliance
-
-### Mandatory Features
-
-**24-Hour Rule:**
-- Fiscal day must be closed within 24 hours of first transaction
-- Automatic enforcement prevents non-compliance
-- Z-report generation required for closure
-
-**Document Integrity:**
-- All fiscal documents stored permanently
-- Sequential numbering cannot be interrupted
-- Original documents cannot be modified after printing
-
-**Tax Reporting:**
-- VAT totals calculated and reported automatically
-- Daily closure reports include comprehensive tax breakdown
-- Audit trail maintained for regulatory inspection
-
-### Best Practices
-
-1. **Regular Day Closure**: Close fiscal days promptly at end of business
-2. **Backup Procedures**: Maintain regular backups of configuration
-3. **Staff Training**: Ensure operators understand fiscal requirements
-4. **Monitor Status**: Implement real-time status monitoring
-5. **Error Handling**: Plan for hardware failures and recovery procedures
-
-## Related Topics
-
-- **[Payment Methods](Payment-Methods)** - Detailed payment configuration
-- **[Currency Handling](Currency-Handling)** - Multi-currency setup and management
-- **[Sales Receipts](Sales-Receipts)** - Basic transaction processing
-- **[Status Monitoring](Status-Monitoring)** - Hardware monitoring and initialization
+- [Core Architecture](Core-Architecture)
+- [Printer Implementations](Printer-Implementations)
+- [Sales Receipts](Sales-Receipts)
+- [Status Monitoring](Status-Monitoring)
+- [Error Handling](Error-Handling)

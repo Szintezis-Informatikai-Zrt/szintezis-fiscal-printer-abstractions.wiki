@@ -1,717 +1,270 @@
 ﻿# Status Monitoring
 
-The CronisNext Fiscal Printer Library provides **comprehensive status monitoring** and **initialization management** through real-time hardware monitoring and proper startup sequences for reliable fiscal printer operations.
+Printer state lives in `IPrinterContext`, a singleton registered together with each implementation. The service (`IFiscalPrinterService`) updates it when it reads the printer status. The context publishes events whenever the state changes. This page covers the context state machine, the `PrinterStatus` flags, initialization, status refresh, diagnostics and the "display disconnected" blocking rule.
 
-## Status Monitoring Architecture
+> Nothing polls the printer automatically. The context changes only when your code calls `RefreshStatusAsync`, `InitializeAsync`, or a printing operation that reads the status. If you need live status, poll it yourself (see [Polling the status](#polling-the-status)).
 
-The library implements **continuous status monitoring** through a multi-layered approach:
+## IPrinterContext
 
-```mermaid
-graph TD
-    A[Hardware Status] --> B[Background Service]
-    B --> C[IPrinterContext Updates]
-    C --> D[Status Evaluation]
-    D --> E[Event Publication]
-    E --> F[Application Notifications]
-    
-    G[Every 5 Seconds] -.-> B
-    H[Real-time Updates] -.-> E
-    I[Status Categories] -.-> D
-```
-
-### Core Components
-
-| Component | Purpose | Responsibility |
-|-----------|---------|----------------|
-| **`IPrinterContext`** | State management | Centralized status tracking |
-| **Background Service** | Monitoring | Automatic status refresh |
-| **Event System** | Notifications | Real-time status updates |
-| **Status Evaluation** | Analysis | Convert hardware status to operational state |
-
-## Printer Context Interface
-
-The **`IPrinterContext`** serves as the centralized state manager for all printer operations:
+Namespace `CronisNext.FiscalPrinter.Contexts`.
 
 ```csharp
 public interface IPrinterContext
 {
-    bool Initialized { get; }           // Printer ready for operations
-    PrinterStatusType State { get; }    // Current operational state
-    PrinterStatus? Status { get; }      // Detailed hardware status
-    
-    void Initialize();                  // Start initialization process
-    Task UntilInitialized(CancellationToken cancellationToken); // Wait for ready state
-    void SetStatus(PrinterStatus? status);                      // Update hardware status
-    void SetErrorState();                                       // Set error condition
+    // Output selection and reprint (see Electronic-Receipts-and-Reprint)
+    DocumentOutputType OutputType { get; }
+    bool SupportsElectronicReceipts { get; }
+    bool OpenDrawerForCanceledDocuments { get; }
+    bool CanReprint { get; }
+    void SetOutputType(DocumentOutputType outputType);
+    void SwapOutputType();
+    void EnableReprint();
+
+    // State
+    bool Initialized { get; }
+    PrinterStatusType State { get; }
+    PrinterStatus? Status { get; }
+    Task UntilInitialized(CancellationToken cancellationToken);
+
+    // Used by implementations and initialization plugins
+    bool TryBeginInitialization();
+    void CompleteInitialization();
+    void FailInitialization();
+    void SetErrorState();
+    void SetStatus(PrinterStatus? status);
+    void PushWarning(string message);
 }
 ```
 
-### Status Types
+Applications normally **read** `Initialized`, `State` and `Status`, await `UntilInitialized`, and handle the events. `TryBeginInitialization`, `CompleteInitialization`, `FailInitialization`, `SetErrorState` and `SetStatus` are called by the implementations, and `SetErrorState`/`PushWarning` also by [initialization plugins](Initialization-Plugins). Calling them from application code changes the state the whole application sees.
 
-The system categorizes printer status into **three operational states**:
+### PrinterStatusType
 
-| State | Description | Operations Allowed |
-|-------|-------------|-------------------|
-| **`Usable`** | Ready for all operations | Full functionality |
-| **`Warning`** | Non-critical issues present | Limited operations |
-| **`Error`** | Critical issues preventing operations | No fiscal operations |
+`PrinterStatusType` is in namespace **`CronisNext.Enums`**. It ships in the Abstractions assembly but does not use the `CronisNext.FiscalPrinter.*` namespace.
 
-### Context Usage
+| Value | Meaning |
+|---|---|
+| `Initializing` | Initial value, and the value while initialization is in progress |
+| `Usable` | Last status read showed no warning flag |
+| `Warning` | Last status read showed at least one warning flag (see below) |
+| `Error` | Initialization failed, or the last status read failed |
 
-```csharp
-public class FiscalOperationService
-{
-    private readonly IPrinterContext _printerContext;
-    private readonly IFiscalPrinterService _fiscalPrinter;
-
-    public async Task<Result<string>> SafeOperationAsync(CancellationToken cancellationToken)
-    {
-        // Wait for printer initialization
-        await _printerContext.UntilInitialized(cancellationToken);
-        
-        // Check printer state before operation
-        if (_printerContext.State != PrinterStatusType.Usable)
-        {
-            return Result.Fail($"Printer not ready: {_printerContext.State}");
-        }
-        
-        // Proceed with fiscal operation
-        var result = await _fiscalPrinter.PrintReceiptAsync(receipt, null, false, cancellationToken);
-        return result.IsSuccess 
-            ? Result.Ok(result.Value.ReceiptNo ?? "Unknown")
-            : Result.Fail(result.Errors);
-    }
-}
-```
-
-## Initialization Process
-
-**Proper initialization** is critical for fiscal printer operations:
+### State machine
 
 ```mermaid
-graph TD
-    A[Application Startup] --> B[Context.Initialize()]
-    B --> C[Background Communication Setup]
-    C --> D{Hardware Response?}
-    D -->|Success| E[Status Refresh Loop]
-    D -->|Failure| F[Set Error State]
-    E --> G[Context.Initialized = true]
-    F --> H[Context.State = Error]
-    G --> I[Ready for Operations]
-    
-    J[UpdateFiscalPrinterHostedService] --> E
-    K[Every 5 Seconds] --> J
+stateDiagram-v2
+    [*] --> Initializing
+    Initializing --> Usable: CompleteInitialization
+    Initializing --> Error: FailInitialization
+    Initializing --> Warning: SetStatus (warning flag set)
+    Usable --> Warning: SetStatus (warning flag set)
+    Warning --> Usable: SetStatus (no warning flag)
+    Usable --> Error: SetErrorState
+    Warning --> Error: SetErrorState
+    Error --> Usable: SetStatus (no warning flag)
+    Error --> Warning: SetStatus (warning flag set)
+    Error --> Initializing: TryBeginInitialization (retry)
 ```
 
-### Initialization Implementation
+The rules (identical in both implementations):
+
+- `TryBeginInitialization()` returns `false` if initialization already succeeded or is in progress. Otherwise it sets `State = Initializing`, publishes `PrinterStateChangedEvent` and returns `true`.
+- `CompleteInitialization()` marks initialization as succeeded and calls `SetStatus` with an all-`false` status, which makes the state `Usable`.
+- `FailInitialization()` marks initialization as failed and calls `SetErrorState()`.
+- `SetErrorState()` replaces `Status` with an all-`false` status, sets `State = Error` and always publishes `PrinterStateChangedEvent`. On eFP that status has `ErrorComm = true`; on the legacy Aee implementation every flag is `false`.
+- `SetStatus(status)` sets `State` to `Warning` if any of the following is true, otherwise to `Usable`:
+  - `VfdDisplayDisconnected && !SelfServiceMode`
+  - `PrinterCover`, `PaperError`, `SalesOver24Hours`, `LowBattery`, `PrintingMechanismFailure`, `UserSuspend`, `ErrorComm`
+
+  `PrinterStateChangedEvent` is published **only when the status value changed**. `PrinterStatus` implements `IEquatable<PrinterStatus>` and compares all ten flags. On the legacy implementation the error status is all `false`. If the next status read after an error is also all `false`, `State` silently returns to `Usable` and no event is published. Read `State` again after a refresh rather than relying only on events.
+- `Initialized` is `true` only when initialization succeeded **and** `Status` is not `null`.
+- `UntilInitialized(ct)` completes when the **first** initialization attempt finishes, whether it succeeded **or failed**. Always check `Initialized` after awaiting it. A later successful retry does not complete it again, because it has already completed.
+
+## PrinterStatus
+
+Namespace `CronisNext.FiscalPrinter.Models`. All flags except `ErrorComm` are `required`.
+
+| Property | Meaning | Makes `State` = `Warning` |
+|---|---|---|
+| `VfdDisplayDisconnected` | Customer display (VFD) not connected | yes, unless `SelfServiceMode` |
+| `PrinterCover` | Printer cover open | yes |
+| `PaperError` | No paper, paper fetched or paper jammed | yes |
+| `SalesOver24Hours` | Fiscal day open for more than 24 hours. Close the day (Z report) | yes |
+| `PrintingMechanismFailure` | Print mechanism failure | yes |
+| `LowBattery` | Low battery | yes |
+| `UserSuspend` | Suspended by the user | yes |
+| `DayOpened` | Fiscal day is open | no (information only) |
+| `SelfServiceMode` | Printer is in self-service mode (no customer display needed) | no (it cancels the display warning) |
+| `ErrorComm` | Communication or command error reported by the printer | yes |
+
+`ErrorComm` is set only by the eFP implementation: when the status is invalid, when the printer reports a command or data error, or in `SetErrorState`. The legacy Aee implementation never sets it.
+
+## Initialization
 
 ```csharp
-public class PrinterInitializationService
+Task InitializeAsync(CancellationToken cancellationToken = default);   // IFiscalPrinterService
+```
+
+`InitializeAsync` never returns a `Result`. Read the outcome from the context:
+
+```csharp
+await printer.InitializeAsync(ct);
+await context.UntilInitialized(ct);
+
+if (!context.Initialized)
 {
-    private readonly IPrinterContext _printerContext;
-    private readonly IFiscalPrinterService _fiscalPrinter;
-    private readonly ILogger<PrinterInitializationService> _logger;
-
-    public async Task<Result<InitializationResult>> InitializePrinterAsync(
-        CancellationToken cancellationToken)
-    {
-        try
-        {
-            _logger.LogInformation("Starting printer initialization");
-
-            // Step 1: Start initialization process
-            _printerContext.Initialize();
-
-            // Step 2: Wait for initialization with timeout
-            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            timeoutCts.CancelAfter(TimeSpan.FromSeconds(30));
-
-            await _printerContext.UntilInitialized(timeoutCts.Token);
-
-            // Step 3: Verify printer status
-            var statusResult = await VerifyPrinterStatusAsync(cancellationToken);
-            if (statusResult.IsFailed)
-            {
-                return Result.Fail(statusResult.Errors);
-            }
-
-            _logger.LogInformation("Printer initialization completed successfully");
-            return Result.Ok(new InitializationResult
-            {
-                IsInitialized = _printerContext.Initialized,
-                State = _printerContext.State,
-                InitializationTime = DateTime.UtcNow,
-                Status = _printerContext.Status
-            });
-        }
-        catch (OperationCanceledException)
-        {
-            _logger.LogError("Printer initialization timed out");
-            return Result.Fail("Initialization timeout after 30 seconds");
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Printer initialization failed");
-            return Result.Fail($"Initialization error: {ex.Message}");
-        }
-    }
-
-    private async Task<Result> VerifyPrinterStatusAsync(CancellationToken cancellationToken)
-    {
-        if (!_printerContext.Initialized)
-        {
-            return Result.Fail("Printer context not initialized");
-        }
-
-        // Force status refresh
-        var refreshResult = await _fiscalPrinter.RefreshStatusAsync(cancellationToken);
-        if (refreshResult.IsFailed)
-        {
-            return Result.Fail($"Status refresh failed: {refreshResult.Errors}");
-        }
-
-        // Evaluate final state
-        switch (_printerContext.State)
-        {
-            case PrinterStatusType.Usable:
-                _logger.LogInformation("Printer is ready for operations");
-                return Result.Ok();
-                
-            case PrinterStatusType.Warning:
-                _logger.LogWarning("Printer initialized with warnings: {Status}", _printerContext.Status);
-                return Result.Ok(); // Allow operations with warnings
-                
-            case PrinterStatusType.Error:
-                var errors = GetActiveErrors(_printerContext.Status);
-                _logger.LogError("Printer has critical errors: {Errors}", string.Join(", ", errors));
-                return Result.Fail($"Critical printer errors: {string.Join(", ", errors)}");
-                
-            default:
-                return Result.Fail("Unknown printer state");
-        }
-    }
-}
-
-public class InitializationResult
-{
-    public bool IsInitialized { get; set; }
-    public PrinterStatusType State { get; set; }
-    public DateTime InitializationTime { get; set; }
-    public PrinterStatus? Status { get; set; }
+    // State == Error. Retry later: InitializeAsync may be called again after a failure.
 }
 ```
 
-## Background Status Monitoring
+| | Legacy `Szintezis.FisCat.Aee` | `Szintezis.FisCat.Aee.eFP` |
+|---|---|---|
+| What it does | Runs the registered [initialization plugins](Initialization-Plugins) in `Order`. It does **not** contact the printer. | Sends one status read to the printer |
+| Success | All plugins return `true` (or none are registered). Then `CompleteInitialization`, and the status is all `false` until the first real status read | `CompleteInitialization`, then `SetStatus` with the status the printer returned |
+| Failure | A plugin returns `false` or throws → `FailInitialization` | Status read fails → `FailInitialization` |
+| Cancellation | `FailInitialization`, then `OperationCanceledException` is rethrown | Same |
+| Already initialized / in progress | Returns immediately | Returns immediately |
 
-The **`UpdateFiscalPrinterHostedService`** automatically monitors printer status:
+On the legacy implementation, call `RefreshStatusAsync` after `InitializeAsync` to get the real hardware status.
 
-### Background Service Implementation
+## RefreshStatusAsync
 
 ```csharp
-public class StatusMonitoringService : BackgroundService
-{
-    private readonly IPrinterContext _printerContext;
-    private readonly IFiscalPrinterService _fiscalPrinter;
-    private readonly IEventAggregator _eventAggregator;
-    private readonly ILogger<StatusMonitoringService> _logger;
+ValueTask<Result> RefreshStatusAsync(CancellationToken cancellationToken);   // no default value
+```
 
+It reads the printer status and calls `SetStatus`. If the read fails, it calls `SetErrorState` and returns a failed result.
+
+- **eFP:** if the context is not yet `Initialized`, a successful refresh also calls `CompleteInitialization`. A refresh can therefore recover from a failed initialization.
+- **Aee:** a refresh updates `State`/`Status` but never completes initialization. Only `InitializeAsync` does that.
+
+Status is also refreshed during normal operations. The legacy implementation reads the status before most operations. The eFP implementation updates the context from the status returned when a receipt, invoice, return, storno or empties ticket is closed (also exposed as `PrintResponse.PrinterStatus`).
+
+### Polling the status
+
+Polling is application code. The example below uses a hosted service (`Microsoft.Extensions.Hosting`). Choose the interval yourself. Each call is an HTTP request to the printer service.
+
+```csharp
+using CronisNext.FiscalPrinter.Contexts;
+using CronisNext.FiscalPrinter.Interfaces;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+
+public sealed class PrinterStatusPoller(
+    IFiscalPrinterService printer,
+    IPrinterContext context,
+    ILogger<PrinterStatusPoller> logger) : BackgroundService
+{
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        _logger.LogInformation("Status monitoring service started");
+        await printer.InitializeAsync(stoppingToken);
 
-        while (!stoppingToken.IsCancellationRequested)
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(10)); // example interval
+        do
         {
-            try
-            {
-                // Wait for printer to be initialized
-                await _printerContext.UntilInitialized(stoppingToken);
-
-                // Refresh printer status
-                await RefreshPrinterStatusAsync(stoppingToken);
-
-                // Wait 5 seconds before next refresh
-                await Task.Delay(TimeSpan.FromSeconds(5), stoppingToken);
-            }
-            catch (OperationCanceledException)
-            {
-                _logger.LogInformation("Status monitoring service stopping");
-                break;
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Error during status monitoring");
-                // Wait longer on errors to avoid tight error loops
-                await Task.Delay(TimeSpan.FromSeconds(15), stoppingToken);
-            }
+            var result = await printer.RefreshStatusAsync(stoppingToken);
+            if (result.IsFailed)
+                logger.LogWarning("Status refresh failed: {Errors}", result.Errors);
+            else
+                logger.LogDebug("Printer state {State}, day opened: {DayOpened}",
+                    context.State, context.Status?.DayOpened);
         }
-
-        _logger.LogInformation("Status monitoring service stopped");
-    }
-
-    private async Task RefreshPrinterStatusAsync(CancellationToken cancellationToken)
-    {
-        try
-        {
-            var previousState = _printerContext.State;
-
-            // Refresh status from hardware
-            var refreshResult = await _fiscalPrinter.RefreshStatusAsync(cancellationToken);
-            
-            if (refreshResult.IsFailed)
-            {
-                _logger.LogWarning("Status refresh failed: {Errors}", 
-                    string.Join(", ", refreshResult.Errors));
-                return;
-            }
-
-            var currentState = _printerContext.State;
-
-            // Publish state change event if state changed
-            if (previousState != currentState)
-            {
-                _logger.LogInformation("Printer state changed: {PreviousState} -> {CurrentState}", 
-                    previousState, currentState);
-
-                await _eventAggregator.PublishAsync(new PrinterStateChangedEvent
-                {
-                    PreviousState = previousState,
-                    CurrentState = currentState,
-                    Status = _printerContext.Status,
-                    Timestamp = DateTime.UtcNow
-                });
-            }
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Exception during status refresh");
-        }
+        while (await timer.WaitForNextTickAsync(stoppingToken));
     }
 }
 ```
 
-## Hardware Status Details
+Register it with `services.AddHostedService<PrinterStatusPoller>()`. `IFiscalPrinterService` is transient, but the poller is a singleton, so it keeps one service instance for its whole lifetime. That is fine because all service instances share the same `IPrinterContext`. Avoid polling while a long operation (for example a receipt) is running on the same printer if your printer service cannot handle requests in parallel. Many applications pause the poller around printing. See [Background Services](Background-Services).
 
-The **`PrinterStatus`** model provides comprehensive hardware condition information:
+## Events
 
-### Status Properties
+Events reach the application through the `Action<object>` returned by the `eventPublisherConfiguration` delegate you pass at registration (see [Installation and Setup](Installation-and-Setup)). Namespace `CronisNext.FiscalPrinter.Events`:
 
 ```csharp
-public class PrinterStatus
-{
-    // Critical Hardware Issues
-    public bool ErrorComm { get; set; }                    // Communication failure
-    public bool PrintingMechanismFailure { get; set; }     // Hardware malfunction
-    public bool PrinterCover { get; set; }                 // Cover is open
-    public bool PaperError { get; set; }                   // No paper or paper jam
-    
-    // Warning Conditions
-    public bool SalesOver24Hours { get; set; }             // Day not closed in 24h
-    public bool VfdDisplayDisconnected { get; set; }       // Customer display offline
-    public bool LowBattery { get; set; }                   // Backup battery low
-    public bool UserSuspend { get; set; }                  // Manually suspended
-    
-    // Operational Information
-    public bool DayOpened { get; set; }                    // Fiscal day is open
-}
+public sealed record PrinterStateChangedEvent(PrinterStatusType State, PrinterStatus Status);
+public sealed record PrinterWarningEvent(string Message);
 ```
 
-### Status Evaluation Logic
+- `PrinterStateChangedEvent` is published by `TryBeginInitialization`, by `SetErrorState`, and by `SetStatus` when the status changed. `Status` is never `null`. Before any real status is known, it is an all-`false` status.
+- `PrinterWarningEvent` is published only by `IPrinterContext.PushWarning(message)`. Neither implementation calls it. It exists for [initialization plugins](Initialization-Plugins) and application code.
 
 ```csharp
-public class PrinterStatusEvaluator
+services.AddEfpPrinter(sp => evt =>
 {
-    public PrinterStatusType EvaluateStatus(PrinterStatus? status)
+    switch (evt)
     {
-        if (status == null)
-            return PrinterStatusType.Error;
-
-        // Critical errors that prevent operations
-        var criticalErrors = new[]
-        {
-            status.ErrorComm,
-            status.PrintingMechanismFailure,
-            status.PrinterCover,
-            status.PaperError
-        };
-
-        if (criticalErrors.Any(error => error))
-            return PrinterStatusType.Error;
-
-        // Warning conditions that don't prevent operations
-        var warningConditions = new[]
-        {
-            status.SalesOver24Hours,
-            status.VfdDisplayDisconnected,
-            status.LowBattery,
-            status.UserSuspend
-        };
-
-        if (warningConditions.Any(warning => warning))
-            return PrinterStatusType.Warning;
-
-        return PrinterStatusType.Usable;
+        case PrinterStateChangedEvent changed:
+            // Called synchronously, possibly while the context holds its lock:
+            // do not block and do not call the printer from here.
+            Console.WriteLine($"Printer: {changed.State}, paper error: {changed.Status.PaperError}");
+            break;
+        case PrinterWarningEvent warning:
+            Console.WriteLine($"Printer warning: {warning.Message}");
+            break;
     }
-
-    public List<string> GetActiveErrors(PrinterStatus? status)
-    {
-        var errors = new List<string>();
-        if (status == null) return errors;
-
-        if (status.ErrorComm) errors.Add("Communication Error");
-        if (status.PrintingMechanismFailure) errors.Add("Printing Mechanism Failure");
-        if (status.PrinterCover) errors.Add("Printer Cover Open");
-        if (status.PaperError) errors.Add("Paper Error");
-        if (status.SalesOver24Hours) errors.Add("Sales Over 24 Hours - Day Must Close");
-        if (status.VfdDisplayDisconnected) errors.Add("Customer Display Disconnected");
-        if (status.LowBattery) errors.Add("Low Battery");
-        if (status.UserSuspend) errors.Add("User Suspended");
-
-        return errors;
-    }
-
-    public List<string> GetActiveWarnings(PrinterStatus? status)
-    {
-        var warnings = new List<string>();
-        if (status == null) return warnings;
-
-        if (status.VfdDisplayDisconnected) warnings.Add("Customer display offline");
-        if (status.LowBattery) warnings.Add("Backup battery low");
-        if (status.SalesOver24Hours) warnings.Add("Fiscal day should be closed");
-        if (status.UserSuspend) warnings.Add("Printer manually suspended");
-
-        return warnings;
-    }
-}
+});
 ```
 
-## Event-Driven Status Updates
+Marshal to the UI thread yourself. See [Event-Driven Architecture](Event-Driven-Architecture).
 
-The system publishes **status change events** for real-time application updates:
-
-### Status Change Events
+## Diagnostics: ReadDiagnAsync
 
 ```csharp
-public class PrinterStateChangedEvent
-{
-    public PrinterStatusType PreviousState { get; set; }
-    public PrinterStatusType CurrentState { get; set; }
-    public PrinterStatus? Status { get; set; }
-    public DateTime Timestamp { get; set; }
-}
-
-public class PrinterWarningEvent
-{
-    public List<string> Warnings { get; set; } = [];
-    public PrinterStatus Status { get; set; } = new();
-    public DateTime Timestamp { get; set; }
-}
+ValueTask<Result<IReadOnlyDictionary<string, object>>> ReadDiagnAsync(CancellationToken cancellationToken = default);
 ```
 
-### Event Subscription
+Returns the printer's diagnostic data. The keys depend on the implementation.
+
+| Implementation | Keys |
+|---|---|
+| Legacy Aee | Fixed set: `ModalName`, `SwVersion`, `HwVersion`, `CheckSum`, `EuroDuplexKft`, `FiscalTime`, `LastRegisterTime`, `SerialNumber`, `ApNum`, `Imei`, `Imsi`, `Iccid`, `LastZ`, `LastZTime`, `CurrentZ`, `CurrentTime`, `Status`, `TaxNumber`, `Irs`, `Company`, `Address`, `FileSize`, `PollTime`, `LastSendXmlNumber`, `TotalXmlNumber`, `LastSendXmlDate`, `LastOpendayDate`, `Gt` (case-sensitive) |
+| eFP | One entry for each data element the printer returns in its diagnostics response. The element name is the key (case-insensitive lookup) and the element text is a `string` value. The set of keys is defined by the printer firmware. The library itself relies only on `ApNum` (the AP number). |
 
 ```csharp
-public class PrinterStatusNotificationService
-{
-    private readonly IEventAggregator _eventAggregator;
-    private readonly INotificationService _notificationService;
-    private IDisposable? _statusSubscription;
+var diag = await printer.ReadDiagnAsync(ct);
+if (diag.IsFailed)
+    return;
 
-    public void StartMonitoring()
-    {
-        _statusSubscription = _eventAggregator
-            .GetEvent<PrinterStateChangedEvent>()
-            .Subscribe(async e => await HandleStatusChangeAsync(e));
-    }
-
-    private async Task HandleStatusChangeAsync(PrinterStateChangedEvent statusEvent)
-    {
-        switch (statusEvent.CurrentState)
-        {
-            case PrinterStatusType.Usable:
-                await _notificationService.ShowSuccessAsync("Printer is ready for operations");
-                break;
-
-            case PrinterStatusType.Warning:
-                var warnings = GetActiveWarnings(statusEvent.Status);
-                await _notificationService.ShowWarningAsync($"Printer warnings: {string.Join(", ", warnings)}");
-                break;
-
-            case PrinterStatusType.Error:
-                var errors = GetActiveErrors(statusEvent.Status);
-                await _notificationService.ShowErrorAsync($"Printer errors: {string.Join(", ", errors)}");
-                break;
-        }
-    }
-
-    public void StopMonitoring()
-    {
-        _statusSubscription?.Dispose();
-    }
-}
+if (diag.Value.TryGetValue("ApNum", out var apNumber))
+    Console.WriteLine($"AP number: {apNumber}");
 ```
 
-## Integration with Applications
+Use `TryGetValue` and treat the values as untyped (`object`). Only `ApNum` is present in both implementations.
 
-### Blazor Integration
+## Display-disconnected blocking
+
+When the printer reports `VfdDisplayDisconnected` and is **not** in `SelfServiceMode`, operations are refused with `DisplayDisconnectedError` (namespace `CronisNext.FiscalPrinter.ErrorResults`):
+
+| Implementation | What is blocked |
+|---|---|
+| Legacy Aee | The status check run before opening or printing receipts, invoices, empties tickets, returns and storno. `DisplayItemAsync` also fails with this error if the display is reported disconnected after the item was sent. Other operations (cash movements, reports, other display calls) are not blocked. |
+| eFP | **Every** command except reads (status, diagnostics, drawer data, document read, report data, custom payment names). The check uses the status the printer returned for the previous command sent through the same service instance. It also uses the status returned with the command's own response: in that case the command has already been executed but the call still returns `DisplayDisconnectedError`. |
+
+Reconnect the display (or switch the printer to self-service mode), call `RefreshStatusAsync`, then retry.
 
 ```csharp
-@implements IDisposable
-@inject IPrinterContext PrinterContext
-@inject IEventAggregator EventAggregator
-
-<div class="printer-status">
-    <div class="status-indicator @GetStatusClass()">
-        <i class="@GetStatusIcon()"></i>
-        <span>@GetStatusText()</span>
-    </div>
-    
-    @if (ActiveErrors.Any())
-    {
-        <div class="alert alert-danger">
-            <strong>Errors:</strong>
-            <ul>
-                @foreach (var error in ActiveErrors)
-                {
-                    <li>@error</li>
-                }
-            </ul>
-        </div>
-    }
-    
-    @if (ActiveWarnings.Any())
-    {
-        <div class="alert alert-warning">
-            <strong>Warnings:</strong>
-            <ul>
-                @foreach (var warning in ActiveWarnings)
-                {
-                    <li>@warning</li>
-                }
-            </ul>
-        </div>
-    }
-</div>
-
-@code {
-    private List<string> ActiveErrors { get; set; } = [];
-    private List<string> ActiveWarnings { get; set; } = [];
-    private IDisposable? _statusSubscription;
-
-    protected override void OnInitialized()
-    {
-        _statusSubscription = EventAggregator
-            .GetEvent<PrinterStateChangedEvent>()
-            .Subscribe(async e => await HandleStatusUpdateAsync(e));
-        
-        // Initial status update
-        UpdateStatus();
-    }
-
-    private async Task HandleStatusUpdateAsync(PrinterStateChangedEvent statusEvent)
-    {
-        UpdateStatus();
-        await InvokeAsync(StateHasChanged);
-    }
-
-    private void UpdateStatus()
-    {
-        var evaluator = new PrinterStatusEvaluator();
-        ActiveErrors = evaluator.GetActiveErrors(PrinterContext.Status);
-        ActiveWarnings = evaluator.GetActiveWarnings(PrinterContext.Status);
-    }
-
-    private string GetStatusClass()
-    {
-        return PrinterContext.State switch
-        {
-            PrinterStatusType.Usable => "status-usable",
-            PrinterStatusType.Warning => "status-warning",
-            PrinterStatusType.Error => "status-error",
-            _ => "status-unknown"
-        };
-    }
-
-    private string GetStatusIcon()
-    {
-        return PrinterContext.State switch
-        {
-            PrinterStatusType.Usable => "fas fa-check-circle",
-            PrinterStatusType.Warning => "fas fa-exclamation-triangle",
-            PrinterStatusType.Error => "fas fa-times-circle",
-            _ => "fas fa-question-circle"
-        };
-    }
-
-    private string GetStatusText()
-    {
-        if (!PrinterContext.Initialized)
-            return "Initializing...";
-            
-        return PrinterContext.State switch
-        {
-            PrinterStatusType.Usable => "Ready",
-            PrinterStatusType.Warning => "Warning",
-            PrinterStatusType.Error => "Error",
-            _ => "Unknown"
-        };
-    }
-
-    public void Dispose()
-    {
-        _statusSubscription?.Dispose();
-    }
+var open = await printer.PrintReceiptOpenAsync(receiptNo: null, cancellationToken: ct);
+if (open.HasError<DisplayDisconnectedError>())
+{
+    // Ask the operator to reconnect the customer display, then refresh and retry.
 }
 ```
 
-### MAUI Integration
+## Implementation notes
 
-```csharp
-public partial class PrinterStatusPage : ContentPage
-{
-    private readonly IPrinterContext _printerContext;
-    private readonly IEventAggregator _eventAggregator;
-    private IDisposable? _statusSubscription;
+| | Legacy Aee | eFP |
+|---|---|---|
+| `InitializeAsync` contacts printer | no (plugins only) | yes (status read) |
+| `RefreshStatusAsync` completes initialization | no | yes |
+| `ErrorComm` ever `true` | no | yes |
+| Status updated automatically | before most operations | after document close |
+| `DisplayDisconnectedError` | document open/print checks, `DisplayItemAsync` | all non-read commands |
 
-    public PrinterStatusPage(IPrinterContext printerContext, IEventAggregator eventAggregator)
-    {
-        InitializeComponent();
-        _printerContext = printerContext;
-        _eventAggregator = eventAggregator;
-    }
+## Related pages
 
-    protected override void OnAppearing()
-    {
-        base.OnAppearing();
-        
-        _statusSubscription = _eventAggregator
-            .GetEvent<PrinterStateChangedEvent>()
-            .Subscribe(async e => await UpdateStatusDisplayAsync(e));
-            
-        UpdateStatusDisplay();
-    }
-
-    protected override void OnDisappearing()
-    {
-        base.OnDisappearing();
-        _statusSubscription?.Dispose();
-    }
-
-    private async Task UpdateStatusDisplayAsync(PrinterStateChangedEvent statusEvent)
-    {
-        await MainThread.InvokeOnMainThreadAsync(() => UpdateStatusDisplay());
-    }
-
-    private void UpdateStatusDisplay()
-    {
-        StatusLabel.Text = _printerContext.Initialized ? "Ready" : "Initializing...";
-        
-        StatusIcon.Source = _printerContext.State switch
-        {
-            PrinterStatusType.Usable => "status_ok.png",
-            PrinterStatusType.Warning => "status_warning.png",
-            PrinterStatusType.Error => "status_error.png",
-            _ => "status_unknown.png"
-        };
-
-        var evaluator = new PrinterStatusEvaluator();
-        var errors = evaluator.GetActiveErrors(_printerContext.Status);
-        var warnings = evaluator.GetActiveWarnings(_printerContext.Status);
-
-        ErrorsList.ItemsSource = errors;
-        WarningsList.ItemsSource = warnings;
-        
-        ErrorsSection.IsVisible = errors.Any();
-        WarningsSection.IsVisible = warnings.Any();
-    }
-}
-```
-
-## Diagnostic and Troubleshooting
-
-### Status Diagnostics
-
-```csharp
-public class PrinterDiagnosticsService
-{
-    public async Task<Result<DiagnosticReport>> GenerateDiagnosticReportAsync(
-        CancellationToken cancellationToken)
-    {
-        var report = new DiagnosticReport
-        {
-            Timestamp = DateTime.UtcNow,
-            PrinterInitialized = _printerContext.Initialized,
-            PrinterState = _printerContext.State
-        };
-
-        try
-        {
-            // Collect current status
-            var statusResult = await _fiscalPrinter.RefreshStatusAsync(cancellationToken);
-            report.StatusRefreshSuccess = statusResult.IsSuccess;
-            report.PrinterStatus = _printerContext.Status;
-
-            // Collect diagnostic information
-            var diagResult = await _fiscalPrinter.ReadDiagnAsync(cancellationToken);
-            if (diagResult.IsSuccess)
-            {
-                report.DiagnosticData = diagResult.Value;
-            }
-
-            // Evaluate status
-            var evaluator = new PrinterStatusEvaluator();
-            report.ActiveErrors = evaluator.GetActiveErrors(_printerContext.Status);
-            report.ActiveWarnings = evaluator.GetActiveWarnings(_printerContext.Status);
-
-            return Result.Ok(report);
-        }
-        catch (Exception ex)
-        {
-            report.DiagnosticError = ex.Message;
-            return Result.Ok(report);
-        }
-    }
-}
-
-public class DiagnosticReport
-{
-    public DateTime Timestamp { get; set; }
-    public bool PrinterInitialized { get; set; }
-    public PrinterStatusType PrinterState { get; set; }
-    public bool StatusRefreshSuccess { get; set; }
-    public PrinterStatus? PrinterStatus { get; set; }
-    public string? DiagnosticData { get; set; }
-    public string? DiagnosticError { get; set; }
-    public List<string> ActiveErrors { get; set; } = [];
-    public List<string> ActiveWarnings { get; set; } = [];
-}
-```
-
-## Best Practices
-
-### Initialization
-
-1. **Early Initialization**: Initialize printer context early in application lifecycle
-2. **Timeout Handling**: Use appropriate timeouts for initialization
-3. **Error Recovery**: Implement retry logic for initialization failures
-4. **Status Verification**: Always verify status after initialization
-
-### Monitoring
-
-1. **Event Handling**: Subscribe to status change events for real-time updates
-2. **Background Monitoring**: Let background service handle automatic monitoring
-3. **Error Logging**: Log all status changes and errors for troubleshooting
-4. **Performance**: Avoid blocking operations while waiting for status updates
-
-### Error Handling
-
-1. **Graceful Degradation**: Handle status errors gracefully
-2. **User Feedback**: Provide clear feedback about printer status
-3. **Automatic Recovery**: Implement recovery strategies where possible
-4. **Escalation**: Have escalation procedures for persistent issues
-
-## Related Topics
-
-- **[Error Handling](Error-Handling)** - Comprehensive error management
-- **[Payment Processing](Payment-Processing)** - Transaction processing patterns
-- **[Blazor Integration](Blazor-Integration)** - Web application integration
-- **[MAUI Integration](MAUI-Integration)** - Mobile application integration
+- [Initialization Plugins](Initialization-Plugins)
+- [Event-Driven Architecture](Event-Driven-Architecture)
+- [Background Services](Background-Services)
+- [Electronic Receipts and Reprint](Electronic-Receipts-and-Reprint)
+- [Error Handling](Error-Handling)
+- [Troubleshooting Guide](Troubleshooting-Guide)
