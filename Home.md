@@ -1,4 +1,4 @@
-﻿# CronisNext Fiscal Printer Library
+﻿# Celeste Fiscal Printer Library
 
 `CronisNext.FiscalPrinter.Abstractions` is a .NET 10 library that defines one API for Hungarian fiscal printers: sales receipts, simplified invoices, returns and storno, empties tickets, cash movements, X/Z reports, document lookup, customer display and printer status. Your application codes against `IFiscalPrinterService` and `IPrinterContext`; a printer implementation package does the talking to the hardware.
 
